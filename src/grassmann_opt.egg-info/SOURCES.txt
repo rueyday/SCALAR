@@ -1,0 +1,8 @@
+README.md
+pyproject.toml
+src/__init__.py
+src/grassmann_reg.py
+src/grassmann_opt.egg-info/PKG-INFO
+src/grassmann_opt.egg-info/SOURCES.txt
+src/grassmann_opt.egg-info/dependency_links.txt
+src/grassmann_opt.egg-info/top_level.txt

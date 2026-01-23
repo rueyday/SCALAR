@@ -1,15 +1,13 @@
 import numpy as np
 from scipy.spatial.transform import Rotation as R
-from scipy.optimize import minimize
 
 def get_orthonormal_basis(direction, point):
     """
-    Implements Definition 3: Orthonormal Matrix Representation of Affine Grassmannian.
+    Orthonormal Matrix Representation of Affine Grassmannian.
     Converts a 3D line (direction d, point p) into a 4x2 matrix Y.
     """
     d = direction / np.linalg.norm(direction)
-    # b0 is the unique displacement vector orthogonal to the direction
-    b0 = point - np.dot(point, d) * d
+    b0 = point - np.dot(point, d) * d   # b0 is the unique displacement vector orthogonal to the direction
     
     # Construction of Yz (Equation 2)
     norm_factor = np.sqrt(1 + np.linalg.norm(b0)**2)
@@ -53,6 +51,7 @@ def grassmann_cost(params, source_bases, target_projections):
         # 5. Calculate projection error
         # Error = || (I - P_target) @ Y_transformed_source ||
         residual = y_prime - (P_t @ y_prime)
+        
         total_error += np.sum(residual**2)
         
     return total_error
