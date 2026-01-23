@@ -9,9 +9,11 @@ from scipy.spatial.transform import Rotation as R
 
 def make_cfg():
     sim_cfg = habitat_sim.SimulatorConfiguration()
+
+    # Path to Replica dataset
     sim_cfg.scene_id = "/home/rueyday/habitat-data/replica_cad/stages/Stage_v3_sc0_staging.glb"
     sim_cfg.enable_physics = False
-    sim_cfg.gpu_device_id = -1  # Use CPU rendering
+    # sim_cfg.gpu_device_id = -1  # Use CPU rendering
     
     # Define RGB Sensor
     rgb_spec = habitat_sim.CameraSensorSpec()
@@ -310,7 +312,7 @@ try:
                 ax.view_init(elev=20, azim=45)
                 
                 plt.tight_layout()
-                plt.show(block=False)  # Non-blocking show
+                plt.show(block=True)
                 plt.pause(0.1)  # Allow the plot to render
                 
                 print("Visualization displayed!")
