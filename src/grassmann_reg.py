@@ -16,6 +16,10 @@ def get_orthonormal_basis(direction, point):
 
 def grassmann_cost(params, source_bases, target_projections):
     # params: [Quaternion, tx, ty, tz]
+    q_raw = params[:4]
+    q_norm = np.linalg.norm(q_raw)
+    q = q_raw / q_norm if q_norm > 1e-8 else np.array([0, 0, 0, 1])
+    
     rot = R.from_quat(params[:4]).as_matrix()
     t = params[4:].flatten() 
     

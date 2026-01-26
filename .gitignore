@@ -31,6 +31,7 @@ Makefile
 __pycache__/
 *.pyc
 *.pyo
+*.egg-info
 
 ### C++ ###
 *.obj

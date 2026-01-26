@@ -3,7 +3,8 @@ import cv2
 import habitat_sim
 from scipy.spatial.transform import Rotation as R
 from grassmann_reg import get_orthonormal_basis, grassmann_cost
-from scipy.optimize import minimize
+# from scipy.optimize import minimize
+from bnb_solver import bnb_solve
 
 def extract_3d_lines(obs, sensor_spec):
     """Detects 2D lines and lifts them to 3D Camera Space."""
@@ -95,10 +96,15 @@ def run_registration(lines_ref, lines_src):
         source_bases.append(get_orthonormal_basis(ls["dir"], ls["pos"]))
 
     # Solve
-    res = minimize(grassmann_cost, np.zeros(6), args=(source_bases, target_projections), method='L-BFGS-B')
+    # res = minimize(grassmann_cost, np.zeros(6), args=(source_bases, target_projections), method='L-BFGS-B')
     
-    est_rot = R.from_euler('zyx', res.x[:3]).as_matrix()
-    est_t = res.x[3:]
+    # est_rot = R.from_euler('zyx', res.x[:3]).as_matrix()
+    # est_t = res.x[3:]
+    best_params_q = bnb_solve(grassmann_cost, source_bases, target_projections, rot_range=np.pi)
+
+    est_q = best_params_q[:4]
+    est_t = best_params_q[4:]
+    est_rot = R.from_quat(est_q).as_matrix()
     return est_rot, est_t
 
 def visualize_matches(obs1, obs2, lines1, lines2):

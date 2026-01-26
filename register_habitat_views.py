@@ -13,7 +13,7 @@ def make_cfg():
     # Path to Replica dataset
     sim_cfg.scene_id = "/home/rueyday/habitat-data/replica_cad/stages/Stage_v3_sc0_staging.glb"
     sim_cfg.enable_physics = False
-    # sim_cfg.gpu_device_id = -1  # Use CPU rendering
+    sim_cfg.gpu_device_id = -1  # Use CPU rendering
     
     # Define RGB Sensor
     rgb_spec = habitat_sim.CameraSensorSpec()

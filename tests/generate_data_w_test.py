@@ -1,15 +1,15 @@
 import matplotlib.pyplot as plt
 from mpl_toolkits.mplot3d import Axes3D
-from src.grassmann_reg import get_orthonormal_basis, grassmann_cost
+from grassmann_reg import get_orthonormal_basis, grassmann_cost
 import numpy as np
 from scipy.spatial.transform import Rotation as R
-from scipy.optimize import minimize
+from bnb_solver import bnb_solve
 from scipy.optimize import differential_evolution
 
 # --- CONFIGURATION ---
 np.random.seed(42)
 num_lines = 6 
-noise_level = 0.05
+noise_level = 0.5
 true_rot = R.from_euler('zyx', [0.5, 0.3, 0.1]).as_matrix()
 true_t = np.array([1.5, -0.5, 2.0])
 
@@ -43,22 +43,36 @@ for _ in range(num_lines):
     Y_t = get_orthonormal_basis(d_t, p_t)
     target_projections.append(Y_t @ Y_t.T)
 
-res = minimize(grassmann_cost, np.zeros(7), args=(source_bases, target_projections), method='L-BFGS-B')
+# best_params_q = bnb_solve(grassmann_cost, source_bases, target_projections, rot_range=np.pi)
+# Define bounds for [qx, qy, qz, qw, tx, ty, tz]
+# Note: Quaternions are -1 to 1
+bounds = [(-1, 1)]*4 + [(-5, 5)]*3 
 
-# 3. Extract Results
-est_params = res.x
-# Important: Ensure your grassmann_cost uses R.from_rotvec(params[:3]) 
-# or update this extraction to match your cost function's logic.
-est_rot = R.from_quat(est_params[:4]).as_matrix()
-est_t = est_params[4:]
+res = differential_evolution(
+    grassmann_cost, 
+    bounds, 
+    args=(source_bases, target_projections),
+    strategy='best1bin', # Good for finding global peaks
+    popsize=15, 
+    mutation=(0.5, 1), 
+    recombination=0.7,
+    tol=0.01,
+    seed=42
+)
+
+best_params_q = res.x
+
+est_q = best_params_q[:4]
+est_t = best_params_q[4:]
+est_rot = R.from_quat(est_q).as_matrix()
 
 # print(f"Global Optimizer Status: {res.message}")
 # print(f"Final Rotation Error: {r_err_deg:.6f} degrees")
 
 # Visualization
-est_params = res.x
-est_rot = R.from_quat(est_params[:4]).as_matrix()
-est_t = est_params[3:]
+# est_params = res.x
+# est_rot = R.from_quat(est_params[:4]).as_matrix()
+# est_t = est_params[3:]
 
 fig = plt.figure(figsize=(12, 8))
 ax = fig.add_subplot(111, projection='3d')
@@ -101,7 +115,7 @@ print("\n" + "="*30)
 print("   REGISTRATION RESULTS")
 print("="*30)
 print(f"Noise Level:        {noise_level}")
-print(f"Final Solver Cost:  {res.fun:.8f}")
+# print(f"Final Solver Cost:  {res.fun:.8f}")
 print("-" * 30)
 print(f"True Translation:   {true_t}")
 print(f"Est. Translation:   {est_t}")
