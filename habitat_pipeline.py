@@ -2,9 +2,8 @@ import numpy as np
 import cv2
 import habitat_sim
 from scipy.spatial.transform import Rotation as R
-from grassmann_reg import get_orthonormal_basis, grassmann_cost
-# from scipy.optimize import minimize
-from bnb_solver import bnb_solve
+from bnb_solver import BnBSolver
+from grassmannian_affine import geodesic_cost 
 
 def extract_3d_lines(obs, sensor_spec):
     """Detects 2D lines and lifts them to 3D Camera Space."""
@@ -26,12 +25,11 @@ def extract_3d_lines(obs, sensor_spec):
 
     for line in lines_2d:
         x1, y1, x2, y2 = line[0].astype(int)
-        # Boundary check
         if not (0 <= x1 < width and 0 <= y1 < height and 0 <= x2 < width and 0 <= y2 < height):
             continue
         
         z1, z2 = depth[y1, x1], depth[y2, x2]
-        if z1 <= 0.1 or z2 <= 0.1: continue # Filter invalid depth
+        if z1 <= 0.1 or z2 <= 0.1: continue 
 
         # 3. Project to 3D Camera Space
         p1 = np.array([(x1 - cx) * z1 / f, -(y1 - cy) * z1 / f, -z1])
@@ -40,11 +38,11 @@ def extract_3d_lines(obs, sensor_spec):
         direction = p2 - p1
         length = np.linalg.norm(direction)
         
-        if length < 0.2: continue # Filter out tiny noisy segments
+        if length < 0.2: continue 
         
         lines_3d.append({
             "dir": direction / length,
-            "pos": (p1 + p2) / 2, # Midpoint
+            "pos": (p1 + p2) / 2,
             "2d": [x1, y1, x2, y2]
         })
     return lines_3d
@@ -58,12 +56,10 @@ def find_matches(lines_ref, lines_src, dist_thresh=0.5):
         best_dist = float('inf')
         best_match = None
         for l_r in lines_ref:
-            # Distance = (Angular discrepancy) + (Position discrepancy)
-            # Use absolute dot product because direction can be flipped
+            # Distance = Angular discrepancy + Position discrepancy
             angle_dist = 1 - np.abs(np.dot(l_s["dir"], l_r["dir"]))
             pos_dist = np.linalg.norm(l_s["pos"] - l_r["pos"])
             
-            # Weighted total distance
             total = angle_dist + pos_dist * 0.2
             if total < best_dist:
                 best_dist = total
@@ -76,36 +72,45 @@ def find_matches(lines_ref, lines_src, dist_thresh=0.5):
     return matched_ref, matched_src
 
 def run_registration(lines_ref, lines_src):
-    """Converts matched lines to Grassmannian and optimizes."""
-    m_ref, m_src = find_matches(lines_ref, lines_src)
-    print(f"Matched {len(m_ref)} line pairs.")
+    """
+    Registers two Replica frames using the Affine Grassmannian BnB solver.
+    """
+    m_ref, m_src = find_matches(lines_ref, lines_src, dist_thresh=0.5)
+    print(f"--- Registration: Found {len(m_ref)} matches ---")
     
-    if len(m_ref) < 3:
-        print("Error: Not enough matches to register.")
+    if len(m_ref) < 4: # Research paper suggests at least 4 for stability
+        print("Warning: Insufficient matches for global registration.")
         return None, None
 
-    # Prepare Grassmannian structures
-    target_projections = []
-    source_bases = []
+    source_features = []
+    target_features = []
     
     for lr, ls in zip(m_ref, m_src):
-        # Target (Reference Frame)
-        Y_t = get_orthonormal_basis(lr["dir"], lr["pos"])
-        target_projections.append(Y_t @ Y_t.T)
-        # Source (Moving Frame)
-        source_bases.append(get_orthonormal_basis(ls["dir"], ls["pos"]))
+        # Format Source (Moving Frame)
+        d_s = ls["dir"].reshape(3, 1)
+        p_s = ls["pos"].reshape(3, 1)
+        # Calculate b0: point on line closest to origin
+        b0_s = p_s - (d_s.T @ p_s) * d_s
+        source_features.append({'basis': d_s, 'b0': b0_s})
 
-    # Solve
-    # res = minimize(grassmann_cost, np.zeros(6), args=(source_bases, target_projections), method='L-BFGS-B')
+        # Format Target (Reference Frame)
+        d_t = lr["dir"].reshape(3, 1)
+        p_t = lr["pos"].reshape(3, 1)
+        b0_t = p_t - (d_t.T @ p_t) * d_t
+        target_features.append({'basis': d_t, 'b0': b0_t})
+
+    # Initialize the BnB Solver with extracted features
+    print("Running Global BnB Optimization on Affine Grassmannian...")
+    solver = BnBSolver(source_features, target_features)
     
-    # est_rot = R.from_euler('zyx', res.x[:3]).as_matrix()
-    # est_t = res.x[3:]
-    best_params_q = bnb_solve(grassmann_cost, source_bases, target_projections, rot_range=np.pi)
+    # Solve for R and t
+    est_R, est_t = solver.branch_and_bound()
 
-    est_q = best_params_q[:4]
-    est_t = best_params_q[4:]
-    est_rot = R.from_quat(est_q).as_matrix()
-    return est_rot, est_t
+    print(f"Registration Complete.")
+    print(f"Est Translation: {est_t}")
+    print(f"Est Rotation (Euler): {R.from_matrix(est_R).as_euler('zyx', degrees=True)}")
+    
+    return est_R, est_t
 
 def visualize_matches(obs1, obs2, lines1, lines2):
     """Stitches two frames and draws detection results."""
@@ -120,5 +125,5 @@ def visualize_matches(obs1, obs2, lines1, lines2):
         cv2.line(img2, (x1, y1), (x2, y2), (255, 0, 0), 2)
         
     combined = np.hstack((img1, img2))
-    cv2.imshow("Line Detections (Green=Ref, Blue=Src)", combined)
+    cv2.imshow("Habitat Simulation Line Registration (Green=Ref, Blue=Src)", combined)
     cv2.waitKey(1)

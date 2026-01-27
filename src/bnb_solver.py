@@ -1,92 +1,78 @@
-import heapq
 import numpy as np
+import heapq
 from scipy.spatial.transform import Rotation as R
+from scipy.optimize import minimize
+from grassmannian_affine import geodesic_cost
 
 class BnBNode:
-    def __init__(self, bounds, lower_bound):
-        self.bounds = bounds
-        self.lower_bound = lower_bound
-        
+    def __init__(self, bound, center, width):
+        self.bound = bound
+        self.center = center
+        self.width = width
+
     def __lt__(self, other):
-        return self.lower_bound < other.lower_bound
+        return self.bound < other.bound
 
-def solve_optimal_translation(rot_matrix, source_bases, target_projections):
-    """
-    For a FIXED rotation, finds the translation t that minimizes 
-    the Grassmannian distance using a linear least squares approach.
-    """
-    A = np.zeros((3, 3))
-    B = np.zeros(3)
-    
-    for Y_s, P_t in zip(source_bases, target_projections):
-        d_s = Y_s[:3, 0]
-        b0_s = Y_s[:3, 1] / Y_s[3, 1]
-        
-        d_prime = rot_matrix @ d_s
-        proj_matrix = np.eye(3) - np.outer(d_prime, d_prime)
-        
-        # The target displacement we are trying to match
-        # Derived from the target projection matrix
-        # (This is a simplified version of the paper's linear solver)
-        b_target = (P_t[:3, 3] / P_t[3, 3]) if P_t[3,3] != 0 else np.zeros(3)
-        
-        # Accumulate Linear System: A @ t = B
-        A += proj_matrix
-        B += proj_matrix @ (b_target - rot_matrix @ b0_s)
-        
-    # Solve 3x3 system
-    try:
-        t_opt = np.linalg.solve(A, B)
-    except np.linalg.LinAlgError:
-        t_opt = np.zeros(3)
-    return t_opt
+class BnBSolver:
+    def __init__(self, source_feats, target_feats):
+        self.src = source_feats
+        self.tgt = target_feats
+        self.best_R = np.eye(3)
+        self.best_t = np.zeros(3)
+        self.min_cost = float('inf')
 
-def bnb_solve(cost_function, source_bases, target_projections, rot_range=np.pi, tolerance=1e-2):
-    # Only 3D now: [roll, pitch, yaw]
-    initial_bounds = [(-rot_range, rot_range)] * 3
-    root = BnBNode(initial_bounds, 0)
-    queue = [root]
-    
-    best_upper_bound = float('inf')
-    best_params = None # Will store [q_x, q_y, q_z, q_w, tx, ty, tz]
+    def solve_translation_given_R(self, R_mat):
+        """Finds optimal t for a fixed R using the optimizable cost from Eq (6)."""
+        res = minimize(
+            lambda t: geodesic_cost(R_mat, t, self.src, self.tgt),
+            x0=np.zeros(3),
+            method='L-BFGS-B'
+        )
+        return res.x, res.fun
 
-    while queue:
-        current_node = heapq.heappop(queue)
-        if current_node.lower_bound >= best_upper_bound:
-            continue
-            
-        dims = [b[1] - b[0] for b in current_node.bounds]
-        split_dim = np.argmax(dims)
-        low, high = current_node.bounds[split_dim]
-        mid = (low + high) / 2
+    def branch_and_bound(self):
+        """Global SO(3) search as described in Section 4.3 of the paper."""
+        queue = []
+        # Initial search: Axis-angle pi-ball
+        initial_center = np.zeros(3)
+        initial_width = np.pi
         
-        for sub_range in [(low, mid), (mid, high)]:
-            new_bounds = list(current_node.bounds)
-            new_bounds[split_dim] = sub_range
+        # Calculate starting point
+        t_init, cost_init = self.solve_translation_given_R(np.eye(3))
+        self.min_cost = cost_init
+        
+        heapq.heappush(queue, BnBNode(0, initial_center, initial_width))
+        
+        iters = 0
+        while queue and iters < 100000:
+            node = heapq.heappop(queue)
             
-            # 1. Evaluate Center Rotation
-            center_rot = np.array([(b[0] + b[1]) / 2 for b in new_bounds])
-            rot_obj = R.from_euler('zyx', center_rot)
-            rot_mtx = rot_obj.as_matrix()
+            # Prune if the lower bound is already worse than our best find
+            if node.bound > self.min_cost:
+                continue
+
+            R_curr = R.from_rotvec(node.center).as_matrix()
+            t_curr, cost = self.solve_translation_given_R(R_curr)
             
-            # 2. INSTANTLY find best translation for this rotation
-            t_star = solve_optimal_translation(rot_mtx, source_bases, target_projections)
+            if cost < self.min_cost:
+                self.min_cost = cost
+                self.best_R = R_curr
+                self.best_t = t_curr
             
-            # 3. Calculate Cost
-            q_center = rot_obj.as_quat()
-            full_params = np.concatenate([q_center, t_star])
-            current_cost = cost_function(full_params, source_bases, target_projections)
+            # Branching logic
+            if node.width > 0.01: # Convergence threshold
+                new_w = node.width / 2
+                for i in [-1, 1]:
+                    for j in [-1, 1]:
+                        for k in [-1, 1]:
+                            child_center = node.center + np.array([i, j, k]) * new_w
+                            
+                            # Lipschitz bound: Eq (13) suggests L is related to feature count
+                            L = len(self.src) * 4.0
+                            lower_bound = cost - (L * new_w)
+                            
+                            if lower_bound < self.min_cost:
+                                heapq.heappush(queue, BnBNode(lower_bound, child_center, new_w))
+            iters += 1
             
-            if current_cost < best_upper_bound:
-                best_upper_bound = current_cost
-                best_params = full_params
-            
-            # 4. Bounding
-            box_radius = np.linalg.norm([b[1] - b[0] for b in new_bounds]) / 2
-            # L can be smaller now because translation is already 'optimized'
-            lower_bound = current_cost - (5.0 * box_radius) 
-            
-            if lower_bound < best_upper_bound and box_radius > tolerance:
-                heapq.heappush(queue, BnBNode(new_bounds, lower_bound))
-                    
-    return best_params
+        return self.best_R, self.best_t
