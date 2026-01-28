@@ -22,6 +22,7 @@ Build/
 dist/
 Debug/
 Release/
+collected_data
 CMakeFiles/
 CMakeCache.txt
 Makefile
