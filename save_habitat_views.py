@@ -21,13 +21,18 @@ def save_current_data(obs, state, count, folder="collected_data"):
     rot = state.rotation
     pose_array = np.array([pos[0], pos[1], pos[2], rot.w, rot.x, rot.y, rot.z])
     np.savetxt(f"{folder}/pose_{count:03d}.txt", pose_array)
+    
     print(f"✓ Saved pair {count} at {pos}")
 
 def make_cfg():
     sim_cfg = habitat_sim.SimulatorConfiguration()
     sim_cfg.scene_id = "/home/rueyday/habitat-data/replica_cad/stages/Stage_v3_sc0_staging.glb"
     sim_cfg.enable_physics = False
-    sim_cfg.gpu_device_id = -1  # CPU rendering
+    
+    # **KEY FIX**: Set GPU device to -1 for CPU and don't require RGBA
+    sim_cfg.gpu_device_id = -1
+    sim_cfg.create_renderer = True
+    sim_cfg.requires_textures = True
     
     # Sensor positions fixed at your -0.7 offset
     rgb_spec = habitat_sim.CameraSensorSpec()
@@ -44,12 +49,12 @@ def make_cfg():
     
     agent_cfg = habitat_sim.agent.AgentConfiguration()
     agent_cfg.sensor_specifications = [rgb_spec, depth_spec]
-    
     agent_cfg.action_space = {
         "move_forward": habitat_sim.agent.ActionSpec("move_forward", habitat_sim.agent.ActuationSpec(amount=0.25)),
         "turn_left": habitat_sim.agent.ActionSpec("turn_left", habitat_sim.agent.ActuationSpec(amount=10.0)),
         "turn_right": habitat_sim.agent.ActionSpec("turn_right", habitat_sim.agent.ActuationSpec(amount=10.0)),
     }
+    
     return habitat_sim.Configuration(sim_cfg, [agent_cfg])
 
 # --- Initialization ---
@@ -74,11 +79,12 @@ try:
         # Display Logic
         rgb = obs["color_sensor"][:, :, :3]
         rgb_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+        
         depth = obs["depth_sensor"]
         depth_viz = cv2.applyColorMap((np.clip(depth/5.0, 0, 1)*255).astype(np.uint8), cv2.COLORMAP_JET)
         
         cv2.imshow("Habitat-Sim Data Collection", np.hstack((rgb_bgr, depth_viz)))
-
+        
         key = cv2.waitKey(1) & 0xFF
         if key == 27: break
         elif key == ord('w'): sim.step("move_forward")
@@ -90,6 +96,8 @@ try:
 
 except Exception as e:
     print(f"Error: {e}")
+    import traceback
+    traceback.print_exc()
 finally:
     cv2.destroyAllWindows()
     sim.close()

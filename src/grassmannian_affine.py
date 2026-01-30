@@ -40,3 +40,29 @@ class AffineGrassmannian:
             total_cost += np.linalg.norm(b0_prime - b0_t)**2
             
         return total_cost
+
+    @staticmethod
+    def similarity_cost(st_vec, R_fixed, source_features, target_features):
+        """
+        st_vec[0:3] = translation t
+        st_vec[3] = scale s
+        """
+        t_vec = st_vec[:3].reshape(3, 1)
+        s = st_vec[3]
+        total_cost = 0
+        
+        for src, tgt in zip(source_features, target_features):
+            d_s = src['basis'].reshape(3, 1)
+            b0_s = src['b0'].reshape(3, 1)
+            b0_t = tgt['b0'].reshape(3, 1)
+            
+            # Rotate direction to get the target-frame projection matrix
+            d_rot = R_fixed @ d_s
+            proj_orth_t = np.eye(3) - d_rot @ d_rot.T
+            
+            # Sim(3) anchor transformation: b0' = s*R*b0 + (I - d'd'^T)t
+            b0_prime = s * (R_fixed @ b0_s) + proj_orth_t @ t_vec
+            
+            total_cost += np.linalg.norm(b0_prime - b0_t)**2
+            
+        return total_cost
