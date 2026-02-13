@@ -19,7 +19,7 @@ def generate_noisy_sim3_data(num_features=15, noise_std=0.02):
         b0 = p - (d.T @ p) * d
         source_features.append({'basis': d, 'b0': b0})
 
-        # --- APPLY SIM(3) TRANSFORMATION ---
+        # APPLY SIM(3) TRANSFORMATION
         d_t_clean = true_R @ d
         proj_orth_t = np.eye(3) - d_t_clean @ d_t_clean.T
         b0_t_clean = true_s * (true_R @ b0) + proj_orth_t @ true_t.reshape(3,1)

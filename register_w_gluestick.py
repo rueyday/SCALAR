@@ -2,151 +2,222 @@ import os
 import cv2
 import torch
 import numpy as np
-from pathlib import Path
-from omegaconf import OmegaConf
-from scipy.spatial.transform import Rotation as R
-from scipy.optimize import minimize, differential_evolution
-
-# Import the GlueStick pipeline directly from your path
 import sys
+from pathlib import Path
+from scipy.spatial.transform import Rotation as R
+import queue
+import itertools
+
+# Setup GlueStick Path
 ROOT = Path(__file__).parent
 sys.path.append(str(ROOT / "GlueStick"))
 from gluestick.models.two_view_pipeline import TwoViewPipeline
 
-class NiceSlamRegistration:
+# ==========================================
+# GRASSMANNIAN REGISTRATION (EXACT PAPER METHOD)
+# ==========================================
+
+def get_grassmann_features(p1, p2):
+    """Paper Eq. 3 & 4: Line direction (A) and moment vector (b0)."""
+    direction = p2 - p1
+    norm = np.linalg.norm(direction)
+    if norm < 1e-6: return None, None
+    A = direction / norm
+    b0 = np.cross(p1, A) 
+    return A, b0
+
+class BnBSolver:
+    """Global Rotation Search in SO(3)."""
+    def __init__(self, threshold=0.05):
+        self.threshold = threshold
+
+    def rotation_cost(self, r_mat, A_src, A_tgt):
+        cost = 0
+        for a_src, a_tgt in zip(A_src, A_tgt):
+            a_src_rot = r_mat @ a_src
+            inner_sq = np.dot(a_src_rot, a_tgt)**2
+            cost += (1.0 - np.clip(inner_sq, 0, 1))
+        return cost
+
+    def solve(self, A_src, A_tgt):
+        tie_breaker = itertools.count()
+        q = queue.PriorityQueue()
+        q.put((0, next(tie_breaker), np.zeros(3), 2 * np.pi)) 
+        
+        best_R = np.eye(3)
+        min_cost = float('inf')
+        num = len(A_src)
+
+        while not q.empty():
+            lb, _, center, width = q.get()
+            if lb > min_cost: continue
+            if width < self.threshold: return best_R
+
+            nw = width / 2
+            for dx, dy, dz in itertools.product([-nw/2, nw/2], repeat=3):
+                child = center + np.array([dx, dy, dz])
+                if np.linalg.norm(child) > np.pi * 1.732: continue 
+                
+                r_c = R.from_rotvec(child).as_matrix()
+                cost_c = self.rotation_cost(r_c, A_src, A_tgt)
+                radius = 0.5 * np.sqrt(3) * nw
+                l_bound = max(0, cost_c - radius * num)
+                
+                if l_bound < min_cost:
+                    q.put((l_bound, next(tie_breaker), child, nw))
+                    if cost_c < min_cost:
+                        min_cost, best_R = cost_c, r_c
+        return best_R
+
+class Registration:
     def __init__(self, device='cuda' if torch.cuda.is_available() else 'cpu'):
         self.device = device
-        print(f"Initializing Registration on {self.device}...")
+        print(f"--- Grassmannian Registration (Paper Reproduction) ---")
         
-        # Updated config to match your working GlueStick setup
         conf = {
             "name": "two_view_pipeline",
             "use_lines": True,
             "extractor": {
-                "name": "wireframe",
+                "name": "wireframe", 
+                "max_n_lines": 512,
             },
             "matcher": {
-                "name": "gluestick",
+                "name": "gluestick", 
                 "weights": str(ROOT / 'GlueStick/resources/weights/checkpoint_GlueStick_MD.tar')
             },
         }
         self.model = TwoViewPipeline(conf).to(self.device).eval()
-        
-        # Replica Office0 Intrinsics (Standard Habitat 640x480)
-        self.K = np.array([
-            [600.0, 0, 320.0],
-            [0, 600.0, 240.0],
-            [0, 0, 1.0]
-        ])
+        self.K = np.array([[600.0, 0, 320.0], [0, 600.0, 240.0], [0, 0, 1.0]])
+        self.bnb = BnBSolver(threshold=0.05)
 
-    def lift_3d(self, line, depth, K):
-        fx, fy, cx, cy = K[0,0], K[1,1], K[0,2], K[1,2]
+    def lift_3d_segment(self, line, depth):
+        fx, fy, cx, cy = self.K[0,0], self.K[1,1], self.K[0,2], self.K[1,2]
         (x1, y1), (x2, y2) = line[0], line[1]
         
-        def get_pt(px, py):
+        pts_3d = []
+        for s in np.linspace(0.0, 1.0, 10):
+            px, py = x1 + s*(x2-x1), y1 + s*(y2-y1)
             ix, iy = int(np.clip(px, 0, depth.shape[1]-1)), int(np.clip(py, 0, depth.shape[0]-1))
             z = depth[iy, ix]
-            if z <= 0.1 or z > 15.0: return None
-            return np.array([(px - cx) * z / fx, (py - cy) * z / fy, z])
-
-        p1, p2 = get_pt(x1, y1), get_pt(x2, y2)
-        if p1 is None or p2 is None: return None
+            if 0.05 < z < 15.0:
+                pts_3d.append(np.array([(px - cx) * z / fx, (py - cy) * z / fy, z]))
         
-        vec = p2 - p1
-        dist = np.linalg.norm(vec)
-        return {'dir': vec / dist, 'mid': (p1 + p2) / 2, 'p1': p1, 'p2': p2} if dist > 1e-4 else None
-
-    def solve_registration(self, feat0, feat1):
-        # 1. Solve Rotation
-        def rot_cost(rv, f0, f1):
-            mat = R.from_rotvec(rv).as_matrix()
-            dots = [np.abs(np.dot(mat @ a['dir'], b['dir'])) for a, b in zip(f0, f1)]
-            return 1.0 - np.mean(dots)
-
-        res_r = differential_evolution(rot_cost, [(-np.pi, np.pi)]*3, args=(feat0, feat1), maxiter=20, tol=0.05)
-        est_R = R.from_rotvec(res_r.x).as_matrix()
-
-        # 2. Solve Translation
-        def trans_cost(tv, rot_m, f0, f1):
-            errs = [np.linalg.norm((rot_m @ a['mid'] + tv) - b['mid']) for a, b in zip(f0, f1)]
-            return np.median(errs)
-
-        res_t = minimize(trans_cost, np.zeros(3), args=(est_R, feat0, feat1), method='Powell')
-        return est_R, res_t.x
+        if len(pts_3d) < 2: return None
+        return pts_3d[0], pts_3d[-1]
 
     def run_pair(self, i0, i1, base_path):
-        # Construct Paths
-        paths = {
-            'img0': f"{base_path}/results/frame{i0:06d}.jpg",
-            'img1': f"{base_path}/results/frame{i1:06d}.jpg",
-            'dep0': f"{base_path}/results/depth{i0:06d}.png",
-            'dep1': f"{base_path}/results/depth{i1:06d}.png",
-            'pos0': f"{base_path}/results/pose{i0:06d}.txt",
-            'pos1': f"{base_path}/results/pose{i1:06d}.txt"
-        }
+        img0 = cv2.imread(f"{base_path}/results/frame{i0:06d}.jpg", 0)
+        img1 = cv2.imread(f"{base_path}/results/frame{i1:06d}.jpg", 0)
+        dep0 = cv2.imread(f"{base_path}/results/depth{i0:06d}.png", -1).astype(float) / 1000.0
+        dep1 = cv2.imread(f"{base_path}/results/depth{i1:06d}.png", -1).astype(float) / 1000.0
 
-        # Check if all files exist
-        if not all(os.path.exists(p) for p in paths.values()):
-            return None
+        if img0 is None or img1 is None: return None
 
-        g0 = cv2.imread(paths['img0'], cv2.IMREAD_GRAYSCALE)
-        g1 = cv2.imread(paths['img1'], cv2.IMREAD_GRAYSCALE)
-        depth0 = cv2.imread(paths['dep0'], cv2.IMREAD_UNCHANGED).astype(float) / 1000.0
-        depth1 = cv2.imread(paths['dep1'], cv2.IMREAD_UNCHANGED).astype(float) / 1000.0
-
-        # Run GlueStick
-        t0 = torch.from_numpy(g0).float()[None, None].to(self.device)/255.
-        t1 = torch.from_numpy(g1).float()[None, None].to(self.device)/255.
+        t0 = torch.from_numpy(img0).float()[None, None].to(self.device)/255.
+        t1 = torch.from_numpy(img1).float()[None, None].to(self.device)/255.
         
         with torch.no_grad():
             pred = self.model({"image0": t0, "image1": t1})
 
-        # Process Matches
-        m0_raw = pred["lines0"][0].cpu().numpy()
-        m1_raw = pred["lines1"][0].cpu().numpy()
         matches = pred["line_matches0"][0].cpu().numpy()
+        m0, m1 = pred["lines0"][0].cpu().numpy(), pred["lines1"][0].cpu().numpy()
         
-        f0_list, f1_list = [], []
+        A_src, A_tgt, P_src, P_tgt = [], [], [], []
+        
         for idx0, idx1 in enumerate(matches):
             if idx1 == -1: continue
-            l0 = self.lift_3d(m0_raw[idx0], depth0, self.K)
-            l1 = self.lift_3d(m1_raw[idx1], depth1, self.K)
-            if l0 and l1:
-                f0_list.append(l0); f1_list.append(l1)
+            seg0 = self.lift_3d_segment(m0[idx0], dep0)
+            seg1 = self.lift_3d_segment(m1[idx1], dep1)
+            
+            if seg0 and seg1:
+                a_s, _ = get_grassmann_features(*seg0)
+                a_t, _ = get_grassmann_features(*seg1)
+                if a_s is not None and a_t is not None:
+                    A_src.append(a_s)
+                    A_tgt.append(a_t)
+                    P_src.append((seg0[0] + seg0[1]) / 2)
+                    P_tgt.append((seg1[0] + seg1[1]) / 2)
 
-        if len(f0_list) < 3: return {"error": "low_matches"}
+        if len(A_src) < 5: return None
         
-        est_R, est_t = self.solve_registration(f0_list, f1_list)
-
-        # Ground Truth Relative Pose
-        T0 = np.loadtxt(paths['pos0'])
-        T1 = np.loadtxt(paths['pos1'])
-        T_rel_gt = np.linalg.inv(T0) @ T1
+        A_src = np.array(A_src)
+        A_tgt = np.array(A_tgt)
+        P_src = np.array(P_src)
+        P_tgt = np.array(P_tgt)
         
-        gt_R, gt_t = T_rel_gt[:3, :3], T_rel_gt[:3, 3]
-        r_err = np.degrees(np.arccos(np.clip((np.trace(gt_R.T @ est_R) - 1)/2, -1, 1)))
-        t_err = np.linalg.norm(gt_t - est_t)
+        # Solve rotation then translation
+        R_est = self.bnb.solve(A_src, A_tgt)
+        t_est = np.mean(P_tgt - (R_est @ P_src.T).T, axis=0)
+        
+        return {"R": R_est, "t": t_est, "m": len(A_src)}
 
-        return {"r_err": r_err, "t_err": t_err, "matches": len(f0_list)}
+# ==========================================
+# PAPER-STYLE EVALUATION
+# ==========================================
 
 if __name__ == "__main__":
     base_path = "/home/rueyday/data/Replica/office0"
-    reg = NiceSlamRegistration()
+    gt_path = f"{base_path}/traj.txt"
     
-    frame_idx = 0
-    print(f"{'Frame Pair':<15} | {'Matches':<8} | {'Rot Err (deg)':<15} | {'Trans Err (m)':<15}")
-    print("-" * 60)
+    if not os.path.exists(gt_path):
+        print(f"Error: Could not find ground truth at {gt_path}")
+        sys.exit()
 
-    while True:
-        res = reg.run_pair(frame_idx, frame_idx + 1, base_path)
+    gt_all = np.loadtxt(gt_path).reshape(-1, 4, 4)
+    reg = Registration()
+    
+    # Compute RELATIVE pose errors (paper metric)
+    rel_t_errs, rel_r_errs = [], []
+    
+    print("\n=== Computing Per-Frame Relative Pose Errors ===\n")
+    
+    for i in range(min(50, len(gt_all)-1)):
+        res = reg.run_pair(i, i+1, base_path)
         
-        if res is None:
-            print(f"End of sequence reached at frame {frame_idx}.")
-            break
+        if res:
+            # Ground truth relative transform
+            T_gt_rel = np.linalg.inv(gt_all[i]) @ gt_all[i+1]
             
-        if "error" in res:
-            print(f"{frame_idx:03d} -> {frame_idx+1:03d} | FAILED: {res['error']}")
+            # Estimated relative transform  
+            T_est_rel = np.eye(4)
+            T_est_rel[:3,:3], T_est_rel[:3,3] = res['R'], res['t']
+            
+            # Compute relative errors
+            t_err = np.linalg.norm(T_gt_rel[:3,3] - T_est_rel[:3,3])
+            R_error = T_gt_rel[:3,:3].T @ T_est_rel[:3,:3]
+            r_err = np.arccos(np.clip((np.trace(R_error) - 1) / 2, -1, 1)) * 180 / np.pi
+            
+            rel_t_errs.append(t_err)
+            rel_r_errs.append(r_err)
+            
+            print(f"Frame {i:02d}->{i+1:02d} | Matches: {res['m']:3d} | t_err: {t_err:.6f}m | r_err: {r_err:.2f}°")
         else:
-            print(f"{frame_idx:03d} -> {frame_idx+1:03d} | {res['matches']:<8} | {res['r_err']:<15.6f} | {res['t_err']:<15.6f}")
-        
-        frame_idx += 1
+            print(f"Frame {i:02d}->{i+1:02d} | Tracking Lost")
+
+    print("\n=== PAPER-STYLE METRICS (Relative Pose Error) ===")
+    print(f"Translation RPE RMSE: {np.sqrt(np.mean(np.square(rel_t_errs))):.6f} m")
+    print(f"Rotation RPE RMSE: {np.sqrt(np.mean(np.square(rel_r_errs))):.6f} degrees")
+    print(f"Translation RPE Mean: {np.mean(rel_t_errs):.6f} m")
+    print(f"Rotation RPE Mean: {np.mean(rel_r_errs):.6f} degrees")
+    
+    # Also compute trajectory (APE) for comparison
+    print("\n=== TRAJECTORY METRICS (Absolute Pose Error) ===")
+    cur_pose = gt_all[0].copy()
+    est_poses = [cur_pose.copy()]
+    
+    for i in range(min(50, len(gt_all)-1)):
+        res = reg.run_pair(i, i+1, base_path)
+        if res:
+            T_rel = np.eye(4)
+            T_rel[:3,:3], T_rel[:3,3] = res['R'], res['t']
+            cur_pose = cur_pose @ T_rel
+            est_poses.append(cur_pose.copy())
+
+    t_ape = [np.linalg.norm(est_poses[j][:3,3] - gt_all[j][:3,3]) for j in range(len(est_poses))]
+    r_ape = []
+    for j in range(len(est_poses)):
+        R_error = gt_all[j][:3,:3].T @ est_poses[j][:3,:3]
+        r_ape.append(np.arccos(np.clip((np.trace(R_error) - 1) / 2, -1, 1)) * 180 / np.pi)
+    
+    print(f"Translation APE RMSE: {np.sqrt(np.mean(np.square(t_ape))):.6f} m")
+    print(f"Rotation APE RMSE: {np.sqrt(np.mean(np.square(r_ape))):.6f} degrees")
