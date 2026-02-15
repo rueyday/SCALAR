@@ -8,13 +8,12 @@ from scipy.spatial.transform import Rotation as R
 import queue
 import itertools
 
-# Setup GlueStick Path
 ROOT = Path(__file__).parent
 sys.path.append(str(ROOT / "GlueStick"))
 from gluestick.models.two_view_pipeline import TwoViewPipeline
 
 # ==========================================
-# GRASSMANNIAN REGISTRATION (EXACT PAPER METHOD)
+# GRASSMANNIAN REGISTRATION
 # ==========================================
 
 def get_grassmann_features(p1, p2):
@@ -72,7 +71,7 @@ class BnBSolver:
 class Registration:
     def __init__(self, device='cuda' if torch.cuda.is_available() else 'cpu'):
         self.device = device
-        print(f"--- Grassmannian Registration (Paper Reproduction) ---")
+        print(f"--- Grassmannian Registration (FIXED CALIBRATION) ---")
         
         conf = {
             "name": "two_view_pipeline",
@@ -87,7 +86,18 @@ class Registration:
             },
         }
         self.model = TwoViewPipeline(conf).to(self.device).eval()
-        self.K = np.array([[600.0, 0, 320.0], [0, 600.0, 240.0], [0, 0, 1.0]])
+        
+        # FIXED: Correct intrinsics for 1200x680 images
+        self.K = np.array([[600.0, 0, 600.0], [0, 600.0, 340.0], [0, 0, 1.0]])
+        
+        # FIXED: Correct depth scale
+        self.depth_scale = 6553.5  # Not 1000!
+        
+        print(f"Using intrinsics for 1200x680:")
+        print(f"  fx={self.K[0,0]}, fy={self.K[1,1]}")
+        print(f"  cx={self.K[0,2]}, cy={self.K[1,2]}")
+        print(f"  Depth scale: /{self.depth_scale}")
+        
         self.bnb = BnBSolver(threshold=0.05)
 
     def lift_3d_segment(self, line, depth):
@@ -108,8 +118,10 @@ class Registration:
     def run_pair(self, i0, i1, base_path):
         img0 = cv2.imread(f"{base_path}/results/frame{i0:06d}.jpg", 0)
         img1 = cv2.imread(f"{base_path}/results/frame{i1:06d}.jpg", 0)
-        dep0 = cv2.imread(f"{base_path}/results/depth{i0:06d}.png", -1).astype(float) / 1000.0
-        dep1 = cv2.imread(f"{base_path}/results/depth{i1:06d}.png", -1).astype(float) / 1000.0
+        
+        # FIXED: Use correct depth scale
+        dep0 = cv2.imread(f"{base_path}/results/depth{i0:06d}.png", -1).astype(float) / self.depth_scale
+        dep1 = cv2.imread(f"{base_path}/results/depth{i1:06d}.png", -1).astype(float) / self.depth_scale
 
         if img0 is None or img1 is None: return None
 
@@ -152,7 +164,7 @@ class Registration:
         return {"R": R_est, "t": t_est, "m": len(A_src)}
 
 # ==========================================
-# PAPER-STYLE EVALUATION
+# EVALUATION
 # ==========================================
 
 if __name__ == "__main__":
@@ -166,23 +178,36 @@ if __name__ == "__main__":
     gt_all = np.loadtxt(gt_path).reshape(-1, 4, 4)
     reg = Registration()
     
-    # Compute RELATIVE pose errors (paper metric)
+    print("\n=== Testing First Frame ===\n")
+    
+    res = reg.run_pair(0, 1, base_path)
+    T_gt_rel = np.linalg.inv(gt_all[0]) @ gt_all[1]
+    
+    print(f"GT translation: {T_gt_rel[:3,3]} (|t|={np.linalg.norm(T_gt_rel[:3,3]):.6f}m)")
+    print(f"Est translation: {res['t']} (|t|={np.linalg.norm(res['t']):.6f}m)")
+    
+    t_err = np.linalg.norm(T_gt_rel[:3,3] - res['t'])
+    R_error = T_gt_rel[:3,:3].T @ res['R']
+    r_err = np.arccos(np.clip((np.trace(R_error) - 1) / 2, -1, 1)) * 180 / np.pi
+    
+    print(f"Translation error: {t_err:.6f}m")
+    print(f"Rotation error: {r_err:.2f}°")
+    
+    print("\n" + "="*70)
+    print("Running full sequence...")
+    print("="*70 + "\n")
+    
+    # Compute errors
     rel_t_errs, rel_r_errs = [], []
     
-    print("\n=== Computing Per-Frame Relative Pose Errors ===\n")
-    
-    for i in range(min(50, len(gt_all)-1)):
+    for i in range(min(3000, len(gt_all)-1)):
         res = reg.run_pair(i, i+1, base_path)
         
         if res:
-            # Ground truth relative transform
             T_gt_rel = np.linalg.inv(gt_all[i]) @ gt_all[i+1]
-            
-            # Estimated relative transform  
             T_est_rel = np.eye(4)
             T_est_rel[:3,:3], T_est_rel[:3,3] = res['R'], res['t']
             
-            # Compute relative errors
             t_err = np.linalg.norm(T_gt_rel[:3,3] - T_est_rel[:3,3])
             R_error = T_gt_rel[:3,:3].T @ T_est_rel[:3,:3]
             r_err = np.arccos(np.clip((np.trace(R_error) - 1) / 2, -1, 1)) * 180 / np.pi
@@ -191,17 +216,13 @@ if __name__ == "__main__":
             rel_r_errs.append(r_err)
             
             print(f"Frame {i:02d}->{i+1:02d} | Matches: {res['m']:3d} | t_err: {t_err:.6f}m | r_err: {r_err:.2f}°")
-        else:
-            print(f"Frame {i:02d}->{i+1:02d} | Tracking Lost")
 
-    print("\n=== PAPER-STYLE METRICS (Relative Pose Error) ===")
+    print("\n=== RELATIVE POSE ERROR (RPE) ===")
     print(f"Translation RPE RMSE: {np.sqrt(np.mean(np.square(rel_t_errs))):.6f} m")
     print(f"Rotation RPE RMSE: {np.sqrt(np.mean(np.square(rel_r_errs))):.6f} degrees")
-    print(f"Translation RPE Mean: {np.mean(rel_t_errs):.6f} m")
-    print(f"Rotation RPE Mean: {np.mean(rel_r_errs):.6f} degrees")
     
-    # Also compute trajectory (APE) for comparison
-    print("\n=== TRAJECTORY METRICS (Absolute Pose Error) ===")
+    # Compute APE
+    print("\n=== ABSOLUTE POSE ERROR (APE) ===")
     cur_pose = gt_all[0].copy()
     est_poses = [cur_pose.copy()]
     
@@ -221,3 +242,18 @@ if __name__ == "__main__":
     
     print(f"Translation APE RMSE: {np.sqrt(np.mean(np.square(t_ape))):.6f} m")
     print(f"Rotation APE RMSE: {np.sqrt(np.mean(np.square(r_ape))):.6f} degrees")
+    # print("\n=== SCALE ANALYSIS ===")
+    # scale_factors = []
+    # for i in range(min(3000, len(gt_all)-1)):
+    #     res = reg.run_pair(i, i+1, base_path)
+    #     if res:
+    #         T_gt_rel = np.linalg.inv(gt_all[i]) @ gt_all[i+1]
+    #         t_gt_mag = np.linalg.norm(T_gt_rel[:3,3])
+    #         t_est_mag = np.linalg.norm(res['t'])
+    #         scale = t_est_mag / t_gt_mag
+    #         scale_factors.append(scale)
+    #         print(f"Frame {i:02d}->{i+1:02d}: |t_gt|={t_gt_mag:.6f}m, |t_est|={t_est_mag:.6f}m, scale={scale:.2f}x")
+
+    # print(f"\nMean scale factor: {np.mean(scale_factors):.2f}x")
+    # print(f"Std scale factor: {np.std(scale_factors):.2f}x")
+    # print(f"\nIf scale is consistent, divide all translations by {np.mean(scale_factors):.2f} to match ground truth")
