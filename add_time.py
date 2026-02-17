@@ -1,41 +1,56 @@
 #!/usr/bin/env python3
 """
-Add timestamps to existing trajectory file that's missing them.
+Utility to convert C++ RGBD_odom output (7 columns) to TUM format (8 columns).
 
-Usage:
-    python add_timestamps.py input.txt output.txt --fps 30
+The C++ code outputs:
+    t_x t_y t_z q_x q_y q_z q_w
+
+TUM format needs:
+    timestamp t_x t_y t_z q_x q_y q_z q_w
 """
 
-import argparse
+import sys
 
-
-def add_timestamps(input_file: str, output_file: str, fps: float = 30.0):
-    """Add timestamps to trajectory file."""
-    timestamp_step = 1.0 / fps
+def add_timestamps(input_file, output_file, time_step=1.0, start_time=0.0):
+    """
+    Add timestamps to each line of a 7-column pose file.
     
-    print(f"Adding timestamps to: {input_file}")
-    print(f"Frame rate: {fps} fps (step: {timestamp_step:.6f}s)")
-    print(f"Output to: {output_file}")
-    
-    line_count = 0
-    with open(input_file, 'r') as fin, open(output_file, 'w') as fout:
-        for i, line in enumerate(fin):
+    Args:
+        input_file: Input file with 7 columns (t_x t_y t_z q_x q_y q_z q_w)
+        output_file: Output file with 8 columns (timestamp + pose)
+        time_step: Time between consecutive frames
+        start_time: Starting timestamp
+    """
+    with open(input_file, 'r') as f_in, open(output_file, 'w') as f_out:
+        for i, line in enumerate(f_in):
             line = line.strip()
-            if not line:
+            if not line:  # Skip empty lines
                 continue
-            timestamp = i * timestamp_step
-            fout.write(f"{timestamp:.6f} {line}\n")
-            line_count = i + 1
+            
+            # Check if line has 7 values
+            parts = line.split()
+            if len(parts) != 7:
+                print(f"Warning: Line {i+1} has {len(parts)} values (expected 7): {line}")
+                continue
+            
+            # Add timestamp
+            timestamp = start_time + i * time_step
+            new_line = f"{timestamp:.6f} {line}\n"
+            f_out.write(new_line)
     
-    print(f"✓ Done! Processed {line_count} frames")
-    print(f"\nYou can now use:")
-    print(f"  evo_ape tum {output_file} groundtruth.txt -pa --plot_mode xyz")
-
+    print(f"Converted {input_file} -> {output_file}")
+    print(f"Added timestamps with time_step={time_step}s")
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description='Add timestamps to trajectory')
-    parser.add_argument('input', help='Input file (without timestamps)')
-    parser.add_argument('output', help='Output file (with timestamps)')
-    parser.add_argument('--fps', type=float, default=30.0, help='Frame rate')
-    args = parser.parse_args()
-    add_timestamps(args.input, args.output, args.fps)
+    if len(sys.argv) < 3:
+        print("Usage: python add_timestamps.py <input_file> <output_file> [time_step] [start_time]")
+        print("\nExample:")
+        print("  python add_timestamps.py office0_delta.txt office0_delta_tum.txt 1.0 0.0")
+        sys.exit(1)
+    
+    input_file = sys.argv[1]
+    output_file = sys.argv[2]
+    time_step = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
+    start_time = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
+    
+    add_timestamps(input_file, output_file, time_step, start_time)

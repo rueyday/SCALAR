@@ -1,168 +1,76 @@
-#!/usr/bin/env python3
-"""
-Convert incremental odometry (frame-to-frame) to absolute trajectory
-
-The output from RGBD_odom is relative transformations. This script
-accumulates them into an absolute trajectory for comparison with ground truth.
-
-Usage:
-    python accumulate_odometry.py office0_delta.txt office0_absolute.txt --fps 30
-"""
-
 import numpy as np
-from scipy.spatial.transform import Rotation as R_scipy
-import argparse
+from scipy.spatial.transform import Rotation as R
 
-
-def load_relative_poses(filename):
-    """Load relative poses from TUM format (no timestamps)."""
+def stack_delta_poses_exact_notebook(delta_file, output_file):
+    """
+    Exact replication of the toy_example.ipynb stacking code.
+    """
+    print("Loading delta poses from:", delta_file)
+    odometry_data = np.loadtxt(delta_file)
+    
+    if odometry_data.ndim == 1:
+        odometry_data = odometry_data.reshape(1, -1)
+    
+    print(f"Loaded {len(odometry_data)} delta poses")
+    print(f"First delta pose: {odometry_data[0]}")
+    
     poses = []
-    with open(filename, 'r') as f:
-        for line in f:
-            if line.startswith('#'):
-                continue
-            parts = line.strip().split()
-            if len(parts) >= 7:
-                tx, ty, tz = map(float, parts[0:3])
-                qx, qy, qz, qw = map(float, parts[3:7])
-                poses.append([tx, ty, tz, qx, qy, qz, qw])
-    return np.array(poses)
-
-
-def accumulate_trajectory(relative_poses, start_pose=None):
-    """
-    Accumulate relative poses into absolute trajectory.
+    pose = np.eye(4)
     
-    Args:
-        relative_poses: Nx7 array [tx, ty, tz, qx, qy, qz, qw] (frame i to i+1)
-        start_pose: Initial pose (4x4 matrix), default is identity
+    for i in range(len(odometry_data)):
+        odometry_result = np.eye(4)
+        delta_pose = odometry_data[i]
         
-    Returns:
-        absolute_poses: (N+1)x7 array of absolute poses
-    """
-    if start_pose is None:
-        start_pose = np.eye(4)
-    
-    n_frames = len(relative_poses) + 1
-    absolute_poses = []
-    
-    # Current pose
-    T_current = start_pose.copy()
-    
-    # Add initial pose
-    t = T_current[:3, 3]
-    R = T_current[:3, :3]
-    q = R_scipy.from_matrix(R).as_quat()
-    absolute_poses.append([t[0], t[1], t[2], q[0], q[1], q[2], q[3]])
-    
-    # Accumulate each relative transformation
-    for i, rel_pose in enumerate(relative_poses):
-        # Extract relative transformation
-        t_rel = rel_pose[0:3]
-        q_rel = rel_pose[3:7]
-        R_rel = R_scipy.from_quat(q_rel).as_matrix()
+        # Exact notebook code
+        rotation = R.from_quat([delta_pose[3], delta_pose[4], delta_pose[5], delta_pose[6]]).as_matrix()
+        se3 = np.eye(4)
+        se3[:3, :3] = rotation
+        se3[:3, 3] = [delta_pose[0], delta_pose[1], delta_pose[2]]
         
-        T_rel = np.eye(4)
-        T_rel[:3, :3] = R_rel
-        T_rel[:3, 3] = t_rel
+        odometry_result[:3, :3] = rotation
+        odometry_result[:3, 3] = se3[:3, 3]
         
-        # Accumulate: T_new = T_current * T_rel
-        T_current = T_current @ T_rel
-        
-        # Extract and save
-        t = T_current[:3, 3]
-        R = T_current[:3, :3]
-        q = R_scipy.from_matrix(R).as_quat()
-        absolute_poses.append([t[0], t[1], t[2], q[0], q[1], q[2], q[3]])
+        pose = np.dot(pose, odometry_result)
+        poses.append((0.5 * i, pose))
     
-    return np.array(absolute_poses)
-
-
-def save_tum_trajectory(filename, poses, fps=30.0, start_time=0.0):
-    """
-    Save trajectory in TUM format with timestamps.
+    # Write trajectory (exact notebook format)
+    with open(output_file, 'w') as file:
+        for timestamp, pose_mat in poses:
+            rotation = R.from_matrix(pose_mat[:3, :3])
+            q = rotation.as_quat()  # Returns (x, y, z, w)
+            translation = pose_mat[:3, 3]
+            file.write(f"{timestamp} {translation[0]} {translation[1]} {translation[2]} {q[0]} {q[1]} {q[2]} {q[3]}\n")
     
-    Args:
-        filename: Output file
-        poses: Nx7 array [tx, ty, tz, qx, qy, qz, qw]
-        fps: Frame rate for timestamps
-        start_time: Starting timestamp
-    """
-    dt = 1.0 / fps
+    print(f"Wrote {len(poses)} poses to {output_file}")
+    print(f"Timestamp range: {poses[0][0]} to {poses[-1][0]}")
     
-    with open(filename, 'w') as f:
-        f.write("# timestamp tx ty tz qx qy qz qw\n")
-        for i, pose in enumerate(poses):
-            timestamp = start_time + i * dt
-            f.write(f"{timestamp:.6f} {pose[0]:.6f} {pose[1]:.6f} {pose[2]:.6f} "
-                   f"{pose[3]:.6f} {pose[4]:.6f} {pose[5]:.6f} {pose[6]:.6f}\n")
-
-
-def main():
-    parser = argparse.ArgumentParser(
-        description='Accumulate frame-to-frame odometry into absolute trajectory'
-    )
-    parser.add_argument('input_file', help='Input file with relative poses')
-    parser.add_argument('output_file', help='Output file with absolute trajectory')
-    parser.add_argument('--fps', type=float, default=30.0, help='Frame rate for timestamps')
-    parser.add_argument('--start_time', type=float, default=0.0, help='Starting timestamp')
-    parser.add_argument('--verbose', action='store_true', help='Verbose output')
-    
-    args = parser.parse_args()
-    
-    print("=" * 60)
-    print("ACCUMULATE ODOMETRY TO ABSOLUTE TRAJECTORY")
-    print("=" * 60)
-    
-    # Load relative poses
-    print(f"\nLoading relative poses from: {args.input_file}")
-    try:
-        relative_poses = load_relative_poses(args.input_file)
-        print(f"✓ Loaded {len(relative_poses)} relative transformations")
-    except Exception as e:
-        print(f"✗ Error: {e}")
-        return 1
-    
-    if args.verbose:
-        print(f"\nFirst few relative poses:")
-        for i in range(min(5, len(relative_poses))):
-            t = relative_poses[i, :3]
-            print(f"  Frame {i}→{i+1}: t=[{t[0]:.4f}, {t[1]:.4f}, {t[2]:.4f}]")
-    
-    # Accumulate
-    print(f"\nAccumulating poses...")
-    absolute_poses = accumulate_trajectory(relative_poses)
-    print(f"✓ Generated {len(absolute_poses)} absolute poses")
-    
-    # Compute statistics
-    positions = absolute_poses[:, :3]
-    total_distance = np.sum(np.linalg.norm(np.diff(positions, axis=0), axis=1))
-    bbox_min = np.min(positions, axis=0)
-    bbox_max = np.max(positions, axis=0)
-    bbox_size = bbox_max - bbox_min
-    
-    print(f"\nTrajectory statistics:")
-    print(f"  Total distance:  {total_distance:.3f} m")
-    print(f"  Bounding box:    [{bbox_size[0]:.3f} x {bbox_size[1]:.3f} x {bbox_size[2]:.3f}] m")
-    print(f"  Start position:  [{positions[0,0]:.3f}, {positions[0,1]:.3f}, {positions[0,2]:.3f}]")
-    print(f"  End position:    [{positions[-1,0]:.3f}, {positions[-1,1]:.3f}, {positions[-1,2]:.3f}]")
-    
-    # Save
-    print(f"\nSaving absolute trajectory to: {args.output_file}")
-    save_tum_trajectory(args.output_file, absolute_poses, args.fps, args.start_time)
-    print(f"✓ Done!")
-    
-    # Usage suggestions
-    print(f"\n" + "=" * 60)
-    print("USAGE WITH EVO")
-    print("=" * 60)
-    print(f"\nYou can now compare with ground truth:")
-    print(f"  evo_ape tum groundtruth.txt {args.output_file} --plot")
-    print(f"\nOr with alignment:")
-    print(f"  evo_ape tum groundtruth.txt {args.output_file} -a --plot")
-    print(f"\nOr rotation-only:")
-    print(f"  evo_ape tum groundtruth.txt {args.output_file} -r angle_deg --plot")
-
+    # Compute path length for debugging
+    path_length = 0
+    for i in range(1, len(poses)):
+        pos_prev = poses[i-1][1][:3, 3]
+        pos_curr = poses[i][1][:3, 3]
+        path_length += np.linalg.norm(pos_curr - pos_prev)
+    print(f"Path length: {path_length:.3f} m")
 
 if __name__ == "__main__":
-    main()
+    import sys
+    
+    if len(sys.argv) > 1:
+        delta_file = sys.argv[1]
+    else:
+        delta_file = "office0_delta.txt"
+    
+    if len(sys.argv) > 2:
+        output_file = sys.argv[2]
+    else:
+        output_file = "office0_notebook_exact.txt"
+    
+    print("="*60)
+    print("EXACT NOTEBOOK REPLICATION")
+    print("="*60)
+    stack_delta_poses_exact_notebook(delta_file, output_file)
+    
+    print("\n" + "="*60)
+    print("TEST:")
+    print(f"  evo_ape tum {output_file} /home/rueyday/office0_gt.txt -pa --plot_mode xyz")
+    print(f"  evo_traj tum {output_file} --ref /home/rueyday/office0_gt.txt -pa --plot_mode xyz")
