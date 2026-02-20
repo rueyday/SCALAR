@@ -10,7 +10,7 @@ import sys
 import time
 from pathlib import Path
 
-from rgbd_odom_bnb import load_lines, Config, GoL2L, save_result
+from rgbd_odom import load_lines, Config, GoL2L, save_result
 
 
 def process_sequence(data_dir: str,
