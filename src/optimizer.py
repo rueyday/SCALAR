@@ -3,18 +3,9 @@ import heapq
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation as R_tool
 
-# ── C++ constants ──────────────────────────────────────────────────────────────
-PI    = np.pi
-SQRT3 = 1.732050808
-
-# Hard-coded thresholds from line_fitting.cpp (NOT the config values)
-REFINE_INLIER_THRESH = 0.008   # used inside optimize_R / optimize_t_MC
-PAIR_THRESH          = 0.03    # used in RotationSearch to build correspondence
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Geometry helpers
-# ══════════════════════════════════════════════════════════════════════════════
+SQRT3 = 1.73205080757
+REFINE_INLIER_THRESH = 0.008
+PAIR_THRESH          = 0.03
 
 def angle_axis_to_matrix(rvec: np.ndarray) -> np.ndarray:
     """Rodrigues angle-axis → 3×3 rotation matrix."""
@@ -39,7 +30,7 @@ def compute_angle_errors(d_rotated: np.ndarray, d_model: np.ndarray) -> np.ndarr
     dots = np.einsum('ij,ij->i', d_rotated, d_model)
     return np.where(dots >= 0,
                     np.arccos(np.clip( dots, -1.0, 1.0)),
-                    PI - np.arccos(np.clip(-dots, -1.0, 1.0)))
+                    np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
 
 
 def compute_b_at_t(b_data: np.ndarray, d_data: np.ndarray,
@@ -72,12 +63,7 @@ def disp_dist_batch(b_Rt: np.ndarray, b_model: np.ndarray) -> np.ndarray:
     dots = np.einsum('ij,ij->i', v1, v2)
     return np.where(dots >= 0,
                     np.arccos(np.clip( dots, -1.0, 1.0)),
-                    PI - np.arccos(np.clip(-dots, -1.0, 1.0)))
-
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Python equivalents of C++ Ceres optimisers
-# ══════════════════════════════════════════════════════════════════════════════
+                    np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
 
 def optimize_R(d_data: np.ndarray, d_model: np.ndarray,
                R_init: np.ndarray, opt_inlier_count: int):
@@ -119,7 +105,6 @@ def optimize_R(d_data: np.ndarray, d_model: np.ndarray,
         return R_opt, inlier_opt
     return R_init, opt_inlier_count
 
-
 def optimize_t(b_data: np.ndarray, d_data: np.ndarray,
                b_model: np.ndarray, t_init: np.ndarray,
                R_opt: np.ndarray,
@@ -160,7 +145,6 @@ def optimize_t(b_data: np.ndarray, d_data: np.ndarray,
         prev_error = updated_err
 
     return t, prev_error
-
 
 def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
                   b_model: np.ndarray, t_init: np.ndarray,
@@ -206,11 +190,6 @@ def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
         return t_opt, inlier_opt
     return t_init, opt_inlier_count
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Main BnB class
-# ══════════════════════════════════════════════════════════════════════════════
-
 class GrassmannianBnB:
     def __init__(self, config: dict):
         # From config
@@ -234,9 +213,9 @@ class GrassmannianBnB:
         # mirrors C++ Initialize():  sigma = initNodeRot.w / pow(2,i) / 2
         self.max_rot_ang = []
         for i in range(30):
-            sigma = (2.0 * PI / (2.0 ** i)) / 2.0
+            sigma = (2.0 * np.pi / (2.0 ** i)) / 2.0
             ang   = SQRT3 * sigma
-            self.max_rot_ang.append(min(ang, PI))
+            self.max_rot_ang.append(min(ang, np.pi))
 
     # ──────────────────────────────────────────────────────────────────────────
     #  Rotation BnB  (mirrors C++ RotationSearch)
@@ -245,7 +224,7 @@ class GrassmannianBnB:
     def _rot_lb_ub(self, m_dirs, d_dirs, R_center, level):
         d_rot        = (R_center @ d_dirs.T).T
         psi          = compute_angle_errors(d_rot, m_dirs)
-        cur_max      = min(self.max_rot_ang[level], PI / 2.0)
+        cur_max      = min(self.max_rot_ang[level], np.pi / 2.0)
         lb = int(np.sum(psi <  self.thresh))
         ub = int(np.sum(psi <  self.thresh + cur_max))
         return lb, ub
@@ -261,8 +240,8 @@ class GrassmannianBnB:
             d_dirs, m_dirs, np.eye(3), -1)
         print(f"Initial (identity) inliers after optimize_R: {self.best_inlier_count}")
 
-        init_corner = np.full(3, -PI)
-        init_w      = 2.0 * PI
+        init_corner = np.full(3, - np.pi)
+        init_w      = 2.0 * np.pi
         init_center = init_corner + init_w / 2.0
         R_ic        = angle_axis_to_matrix(init_center)
         _, ub0      = self._rot_lb_ub(m_dirs, d_dirs, R_ic, 0)
@@ -290,7 +269,7 @@ class GrassmannianBnB:
                 child_center  = child_corner + new_w / 2.0
 
                 # Skip cubes entirely outside SO(3) ball of radius π
-                if np.linalg.norm(child_center) - SQRT3 * new_w / 2.0 > PI:
+                if np.linalg.norm(child_center) - SQRT3 * new_w / 2.0 > np.pi:
                     continue
 
                 R_child     = angle_axis_to_matrix(child_center)
@@ -532,31 +511,13 @@ class GrassmannianBnB:
                              (np.sqrt(1.0 + nrm_c**2) *
                               np.sqrt(1.0 + nrm_v**2)), -1.0, 1.0)
             d_kv   = np.arccos(arg)
-            d_kv   = np.minimum(d_kv, PI / 2.0)   # C++ cap at PI/2
+            d_kv   = np.minimum(d_kv, np.pi / 2.0)   # C++ cap at PI/2
             max_dist = np.maximum(max_dist, d_kv)
 
         ub = int(np.sum(self.trans_thresh - psi + max_dist > 0))
         return lb, ub
 
-
-# ══════════════════════════════════════════════════════════════════════════════
-#  Data loader  (replaces BeyondPointLoader – matches C++ loadLines exactly)
-# ══════════════════════════════════════════════════════════════════════════════
-
-def load_lines_full(file_path: str) -> np.ndarray:
-    """
-    Load lines from a file in C++ format:
-        <N>
-        sp_x sp_y sp_z  ep_x ep_y ep_z   (one line per row)
-
-    Returns ndarray of shape (N, 9):
-        cols 0-2 : sp  (start point)
-        cols 3-5 : ep  (end point)
-        cols 6-8 : d_  (unit direction = normalize(ep - sp))
-
-    Also computes b_ = d_ × m_  (displacement, closest point to origin),
-    stored as attribute on the returned array via a simple struct.
-    """
+def load_lines(file_path: str) -> np.ndarray:
     raw = np.loadtxt(file_path, skiprows=1)
     sp  = raw[:, :3]
     ep  = raw[:, 3:6]
@@ -565,11 +526,10 @@ def load_lines_full(file_path: str) -> np.ndarray:
     norms = np.linalg.norm(diff, axis=1, keepdims=True)
     d_    = diff / (norms + 1e-12)
 
-    # b_ = sp - (sp·d_)·d_   (foot of perpendicular from origin to line)
+    # b_ = d_ × m_ = sp - (sp·d_)·d_  Displacement: closest point to origin, foot of perpendicular from origin to line
     sp_dot_d = np.einsum('ij,ij->i', sp, d_)
     b_       = sp - sp_dot_d[:, None] * d_
 
     data = np.hstack([sp, ep, d_])   # (N, 9)
-
-    # Attach b_ as a separate array (returned as tuple for clarity)
+    
     return data, b_

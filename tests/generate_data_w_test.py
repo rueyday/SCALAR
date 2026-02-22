@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.spatial.transform import Rotation as R
-from grassmannian_affine import AffineGrassmannian
+from src.grassmannian_affine import AffineGrassmannian
 from scipy.optimize import minimize, differential_evolution
 
 def generate_noisy_sim3_data(num_features=15, noise_std=0.02):
