@@ -3,14 +3,15 @@ import heapq
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation as R_tool
 
-SQRT3 = 1.73205080757
-REFINE_INLIER_THRESH = 0.008
-PAIR_THRESH          = 0.03
+SQRT3                   = 1.73205080757
+REFINE_INLIER_THRESH    = 0.002
+PAIR_THRESH             = 0.02
+GRAPH_THRESH            = 0.1
 
 def angle_axis_to_matrix(rvec: np.ndarray) -> np.ndarray:
     """Rodrigues angle-axis → 3×3 rotation matrix."""
     angle = np.linalg.norm(rvec)
-    if angle < 1e-10:
+    if angle < 1e-12:
         return np.eye(3)
     ax = rvec / angle
     c, s, C = np.cos(angle), np.sin(angle), 1 - np.cos(angle)
@@ -21,7 +22,6 @@ def angle_axis_to_matrix(rvec: np.ndarray) -> np.ndarray:
         [z*x*C - y*s,   z*y*C + x*s,  c + z*z*C  ]
     ])
 
-
 def compute_angle_errors(d_rotated: np.ndarray, d_model: np.ndarray) -> np.ndarray:
     """
     Grassmannian geodesic (undirected lines).
@@ -31,7 +31,6 @@ def compute_angle_errors(d_rotated: np.ndarray, d_model: np.ndarray) -> np.ndarr
     return np.where(dots >= 0,
                     np.arccos(np.clip( dots, -1.0, 1.0)),
                     np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
-
 
 def compute_b_at_t(b_data: np.ndarray, d_data: np.ndarray,
                    t: np.ndarray) -> np.ndarray:
@@ -47,7 +46,6 @@ def compute_b_at_t(b_data: np.ndarray, d_data: np.ndarray,
         t_dot_d = d_data @ t                          # (N,)
         t_perp  = t[None, :] - t_dot_d[:, None] * d_data  # (N,3)
         return b_data - t_perp
-
 
 def disp_dist_batch(b_Rt: np.ndarray, b_model: np.ndarray) -> np.ndarray:
     """
@@ -89,11 +87,11 @@ def optimize_R(d_data: np.ndarray, d_model: np.ndarray,
         d_r  = (Rm @ d_data.T).T
         absd = np.abs(np.einsum('ij,ij->i', d_r, d_model))
         res  = 1.0 - absd
-        return float(np.sum(np.log(1.0 + (res / 2.0) ** 2)))
+        return float(np.sum(np.log(1.0 + (res / 0.1) ** 2)))
 
     rvec0  = R_tool.from_matrix(R_init).as_rotvec()
     result = minimize(cost, rvec0, method='L-BFGS-B',
-                      options={'maxiter': 500, 'ftol': 1e-14, 'gtol': 1e-9})
+                      options={'maxiter': 1000, 'ftol': 1e-14, 'gtol': 1e-9})
     R_opt  = R_tool.from_rotvec(result.x).as_matrix()
 
     # ── Step 3: count inliers at optimised R ──────────────────────────────────
@@ -128,10 +126,10 @@ def optimize_t(b_data: np.ndarray, d_data: np.ndarray,
             bRt = (R_opt @ bdt.T).T                        # (N,3)
             res = bRt - b_model                            # (N,3)
             rn  = np.linalg.norm(res, axis=1)              # (N,)
-            return float(np.sum(np.log(1.0 + (rn / 2.0) ** 2)))
+            return float(np.sum(np.log(1.0 + (rn / 0.1) ** 2)))
 
         result = minimize(cost, t, method='L-BFGS-B',
-                          options={'maxiter': 200, 'ftol': 1e-14, 'gtol': 1e-9})
+                          options={'maxiter': 500, 'ftol': 1e-14, 'gtol': 1e-9})
         t = result.x
 
         # C++ convergence check: sqrt(Σ psi²) where psi = disp_dist(R*b(t), b_model)
@@ -174,10 +172,10 @@ def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
         bRt = (R_opt @ bdt.T).T
         res = bRt - b_model
         rn  = np.linalg.norm(res, axis=1)
-        return float(np.sum(np.log(1.0 + (rn / 2.0) ** 2)))
+        return float(np.sum(np.log(1.0 + (rn / 0.1) ** 2)))
 
     result = minimize(cost, t_init, method='L-BFGS-B',
-                      options={'maxiter': 500, 'ftol': 1e-14, 'gtol': 1e-9})
+                      options={'maxiter': 1000, 'ftol': 1e-14, 'gtol': 1e-9})
     t_opt = result.x
 
     # ── Count inliers at t_opt ────────────────────────────────────────────────
@@ -192,9 +190,8 @@ def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
 
 class GrassmannianBnB:
     def __init__(self, config: dict):
-        # From config
-        self.thresh       = config.get('RotationMSEThresh',    0.007)
-        self.trans_thresh = config.get('TranslationMSEThresh', 0.007)
+        self.thresh       = 0.002
+        self.trans_thresh = 0.002
 
         # Translation search bounds (from config, matches C++ initNodeTrans_MC)
         self.trans_min = np.array([
@@ -327,11 +324,7 @@ class GrassmannianBnB:
             mi, di    = np.where(all_ang < PAIR_THRESH)
             pairs     = list(zip(mi.tolist(), di.tolist()))
         return pairs
-
-    # ──────────────────────────────────────────────────────────────────────────
-    #  Consistency graph  (mirrors C++ FindMaxClique graph building)
-    # ──────────────────────────────────────────────────────────────────────────
-
+    
     def build_consistency_graph(self, m_data: np.ndarray,
                                 d_data: np.ndarray,
                                 pairs: list) -> np.ndarray:
@@ -351,8 +344,6 @@ class GrassmannianBnB:
         sp_d = d_data[:, :3]
         d_m  = m_data[:, 6:9]  # unit directions
         d_d  = d_data[:, 6:9]
-
-        GRAPH_THRESH = 0.3     # hard-coded in C++ FindMaxClique
 
         for i in range(n):
             mi, di = pairs[i]
@@ -376,22 +367,15 @@ class GrassmannianBnB:
         edges = int(np.sum(adj) // 2)
         print(f"Graph Built. Edges: {edges}")
         return adj
-
-    # ──────────────────────────────────────────────────────────────────────────
-    #  Translation BnB  (mirrors C++ TranslationMCSearch)
-    # ──────────────────────────────────────────────────────────────────────────
-
+    
     def solve_translation(self, b_data: np.ndarray, d_data: np.ndarray,
                           b_model: np.ndarray) -> np.ndarray:
         """
-        Branch-and-bound over translation cube [transMin, transMin+transWidth]³.
-        Mirrors C++ TranslationMCSearch() in l2l.cpp.
+        Branch-and-bound over translation cube [transMin, transMin+transWidth].
 
-        Uses self.best_R (set by solve_rotation).
         b_data, d_data, b_model: arrays of shape (N, 3) for the CORRESPONDENCE lines
                                   (i.e. already filtered by pairs / max-clique).
         Returns t_opt (3,).
-        Note: final world-frame translation = R * t_opt  (C++ sign convention)
         """
         R    = self.best_R
         N    = len(b_data)
@@ -516,20 +500,3 @@ class GrassmannianBnB:
 
         ub = int(np.sum(self.trans_thresh - psi + max_dist > 0))
         return lb, ub
-
-def load_lines(file_path: str) -> np.ndarray:
-    raw = np.loadtxt(file_path, skiprows=1)
-    sp  = raw[:, :3]
-    ep  = raw[:, 3:6]
-
-    diff  = ep - sp
-    norms = np.linalg.norm(diff, axis=1, keepdims=True)
-    d_    = diff / (norms + 1e-12)
-
-    # b_ = d_ × m_ = sp - (sp·d_)·d_  Displacement: closest point to origin, foot of perpendicular from origin to line
-    sp_dot_d = np.einsum('ij,ij->i', sp, d_)
-    b_       = sp - sp_dot_d[:, None] * d_
-
-    data = np.hstack([sp, ep, d_])   # (N, 9)
-    
-    return data, b_

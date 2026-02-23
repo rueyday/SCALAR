@@ -2,7 +2,8 @@ import numpy as np
 import os
 import time
 import networkx as nx
-from src.optimizer import GrassmannianBnB, load_lines, compute_b_at_t, disp_dist_batch
+from src.optimizer import GrassmannianBnB
+from src.util import load_lines
 from scipy.spatial.transform import Rotation as R_tool
 
 def parse_config(path):
@@ -32,36 +33,6 @@ def exact_max_clique(adj: np.ndarray) -> list:
         # Approximation for large graphs
         clique = nx.approximation.clique.large_clique_size(G)
     return [int(v) for v in clique]
-
-def make_T(R: np.ndarray, t: np.ndarray) -> np.ndarray:
-    """4×4 SE(3) matrix: p_out = R * p_in + t."""
-    T = np.eye(4)
-    T[:3, :3] = R
-    T[:3,  3] = t
-    return T
-
-
-def verify_translation_sign(b_data, d_data, b_model, R, t_int,
-                              trans_thresh: float = 0.007) -> np.ndarray:
-    """
-    The Grassmannian displacement cost can converge to +t or -t with similar
-    cost values near zero.  After BnB, pick the sign that gives more inliers
-    against the true displacement metric.
-    Returns t_int with the correct sign.
-    """
-    def count_inliers(t):
-        bdt  = compute_b_at_t(b_data, d_data, t)
-        bRt  = (R @ bdt.T).T
-        psi  = disp_dist_batch(bRt, b_model)
-        return int(np.sum(psi < trans_thresh))
-
-    n_pos = count_inliers( t_int)
-    n_neg = count_inliers(-t_int)
-
-    if n_neg > n_pos:
-        print(f"  [sign flip] +t inliers={n_pos}, -t inliers={n_neg} → flipping t")
-        return -t_int
-    return t_int
 
 OUTPUT_FILE = 'odom.txt'
 NUM_FRAMES = 399
@@ -108,16 +79,7 @@ for frame_idx in range(NUM_FRAMES):
 
     t_int = optimizer.solve_translation(mc_b_data, mc_d_data, mc_b_model)
 
-    # 7. Sign disambiguation: Grassmannian cost is nearly symmetric around 0,
-    #    so the BnB can converge to +t or -t with similar cost.
-    #    Pick the sign that gives more displacement inliers.
-    # t_int = verify_translation_sign(
-    #     mc_b_data, mc_d_data, mc_b_model, R_rel, t_int,
-    #     config.get('TranslationMSEThresh', 0.007))
-
-    # 8. Build relative SE(3) in TUM camera-to-world convention
-    # The translation of the camera center in the previous frame's 
-    # coordinates is -R_rel^T @ t_int.
+    # Build relative SE(3) in TUM camera-to-world convention
     T_rel = np.eye(4)
     T_rel[:3, :3] = R_rel
     T_rel[:3, 3]  =  - R_rel @ t_int
@@ -127,7 +89,7 @@ for frame_idx in range(NUM_FRAMES):
     T_abs = T_abs @ T_rel
 
     end_time = time.perf_counter()
-    avg_time = (end_time - start_time)/NUM_FRAMES
+    avg_time = avg_time + (end_time - start_time)/NUM_FRAMES
 
     print(f"Cumulated Execute time:  {avg_time}")
 
