@@ -1,111 +1,49 @@
 import numpy as np
 import os
 import time
-import networkx as nx
-from src.optimizer import GrassmannianBnB
-from src.util import load_lines
+from src.refined_optimizer import GrassmannianRefine
 from scipy.spatial.transform import Rotation as R_tool
 
-def parse_config(path):
-    conf = {}
-    if not os.path.exists(path):
-        return conf
-    with open(path, 'r') as f:
-        for line in f:
-            if '->' in line:
-                parts = line.split(')->(')
-                key = parts[0].strip('(').strip()
-                val = float(parts[1].strip(')\n').strip())
-                conf[key] = val
-    return conf
-
-def exact_max_clique(adj: np.ndarray) -> list:
-    """
-    Exact maximum clique via networkx Bron-Kerbosch.
-    Fast enough for |V| <= ~150 (typical clique candidate set size here).
-    Falls back to approximation for larger graphs.
-    """
-    G = nx.from_numpy_array(adj)
-    if len(G) <= 200:
-        # Exact: returns all maximal cliques, pick largest
-        clique = max(nx.find_cliques(G), key=len)
-    else:
-        # Approximation for large graphs
-        clique = nx.approximation.clique.large_clique_size(G)
-    return [int(v) for v in clique]
+def load_lines(file_path):
+    raw = np.loadtxt(file_path, skiprows=1)
+    sp, ep = raw[:, :3], raw[:, 3:6]
+    d_ = (ep - sp) / (np.linalg.norm(ep - sp, axis=1, keepdims=True) + 1e-12)
+    b_ = sp - np.einsum('ij,ij->i', sp, d_)[:, None] * d_
+    return np.hstack([sp, ep, d_]), b_
 
 OUTPUT_FILE = 'odom.txt'
 NUM_FRAMES = 399
-
-config = parse_config('./config_line.txt')
+Exexution_time = [0.0 for x in range(NUM_FRAMES)]
 T_abs = np.eye(4)
-avg_time = 0
+optimizer = GrassmannianRefine({'transWidth': 1.0, 'transThresh': 0.003, 'pairThresh': 0.03})
 
-with open(OUTPUT_FILE, 'w') as f:
-    pass
+with open(OUTPUT_FILE, 'w') as f: pass
 
 for frame_idx in range(NUM_FRAMES):
-    print(f"\n{'='*60}")
-    print(f"Frame {frame_idx}")
-    print(f"{'='*60}")
+    print(f"Frame {frame_idx} ")
     
     model_data, model_b = load_lines(f'/home/rueyday/data/office0/model_{frame_idx}.txt')
     data_data,  data_b  = load_lines(f'/home/rueyday/data/office0/data_{frame_idx}.txt')
-    m_dirs = model_data[:, 6:9]
-    d_dirs = data_data[:,  6:9]
-
+    
     start_time = time.perf_counter()
-    # 2. Rotation BnB
-    optimizer = GrassmannianBnB(config)
-    R_rel = optimizer.solve_rotation(m_dirs, d_dirs)
-    print(f"\nR_rel:\n{R_rel}")
-
-    # 3. Correspondence pairs (hard-coded 0.03 threshold)
-    pairs = optimizer.get_potential_pairs(m_dirs, d_dirs, R_rel)
-    print(f"Pair num: {len(pairs)}")
-
-    # 4. Consistency graph (hard-coded 0.3 threshold)
-    adj = optimizer.build_consistency_graph(model_data, data_data, pairs)
-    print(f"Graph: |V|={len(pairs)}, |E|={np.sum(adj)//2}")
-
-    # 5. Exact max clique via networkx Bron-Kerbosch
-    clique = exact_max_clique(adj)
-    print(f"Max clique (exact): {len(clique)}")
-
-    # 6. Translation BnB on max-clique lines
-    mc_b_data  = data_b[  [pairs[ci][1] for ci in clique]]
-    mc_d_data  = d_dirs[  [pairs[ci][1] for ci in clique]]
-    mc_b_model = model_b[ [pairs[ci][0] for ci in clique]]
-
-    t_int = optimizer.solve_translation(mc_b_data, mc_d_data, mc_b_model)
-
-    # Build relative SE(3) in TUM camera-to-world convention
+    R_rel = optimizer.solve_rotation(model_data[:, 6:9], data_data[:, 6:9])
+    pairs = optimizer.get_potential_pairs(model_data[:, 6:9], data_data[:, 6:9], R_rel)
+    t_int = optimizer.solve_translation(pairs, data_b, data_data[:, 6:9], model_b, iterations=15)
+    
     T_rel = np.eye(4)
-    T_rel[:3, :3] = R_rel
-    T_rel[:3, 3]  =  - R_rel @ t_int
-
-    # 9. Accumulate: T_abs_i = T_abs_{i-1} @ T_rel_i
-    #    (T_rel maps camera_i coords → camera_{i-1} coords in world frame)
+    T_rel[:3, :3], T_rel[:3, 3] = R_rel, - R_rel @ t_int
     T_abs = T_abs @ T_rel
 
-    end_time = time.perf_counter()
-    avg_time = avg_time + (end_time - start_time)/NUM_FRAMES
+    dt = time.perf_counter() - start_time
+    t_abs = T_abs[:3, 3]
+    q_abs = R_tool.from_matrix(T_abs[:3, :3]).as_quat()
 
-    print(f"Cumulated Execute time:  {avg_time}")
+    print(f"Time: {dt:.4f}s | Pos: {t_abs.round(3)}")
+    Exexution_time[frame_idx] = dt
 
-    # Extract absolute pose and write TUM format
-    R_abs = T_abs[:3, :3]
-    t_abs = T_abs[:3,  3]
-    q_abs = R_tool.from_matrix(R_abs)
-    qx, qy, qz, qw = q_abs.as_quat()
-
-    print(f"Abs t: {t_abs.round(4)}")
-    print(f"Abs q: [{qx:.5f} {qy:.5f} {qz:.5f} {qw:.5f}]")
-
-    timestamp = frame_idx * 0.5
     with open(OUTPUT_FILE, 'a') as f:
-        f.write(f"{timestamp:.2f} "
-                f"{t_abs[0]:.7f} {t_abs[1]:.7f} {t_abs[2]:.7f} "
-                f"{qx:.7f} {qy:.7f} {qz:.7f} {qw:.7f}\n")
+        f.write(f"{frame_idx*0.5:.2f} {t_abs[0]:.7f} {t_abs[1]:.7f} {t_abs[2]:.7f} "
+                f"{q_abs[0]:.7f} {q_abs[1]:.7f} {q_abs[2]:.7f} {q_abs[3]:.7f}\n")
 
-print(f"\nTrajectory written to {OUTPUT_FILE}")
+avg_time = sum(Exexution_time) / NUM_FRAMES
+print(f"Average execution time per frame: {avg_time:.4f}s")

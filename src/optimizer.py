@@ -2,56 +2,30 @@ import numpy as np
 import heapq
 from scipy.optimize import minimize
 from scipy.spatial.transform import Rotation as R_tool
+from src.util import compute_angle_errors, angle_axis_to_matrix
 
 SQRT3                   = 1.73205080757
-REFINE_INLIER_THRESH    = 0.002
+REFINE_INLIER_THRESH    = 0.004
 PAIR_THRESH             = 0.02
-GRAPH_THRESH            = 0.1
-
-def angle_axis_to_matrix(rvec: np.ndarray) -> np.ndarray:
-    """Rodrigues angle-axis → 3×3 rotation matrix."""
-    angle = np.linalg.norm(rvec)
-    if angle < 1e-12:
-        return np.eye(3)
-    ax = rvec / angle
-    c, s, C = np.cos(angle), np.sin(angle), 1 - np.cos(angle)
-    x, y, z = ax
-    return np.array([
-        [c + x*x*C,     x*y*C - z*s,  x*z*C + y*s],
-        [y*x*C + z*s,   c + y*y*C,    y*z*C - x*s],
-        [z*x*C - y*s,   z*y*C + x*s,  c + z*z*C  ]
-    ])
-
-def compute_angle_errors(d_rotated: np.ndarray, d_model: np.ndarray) -> np.ndarray:
-    """
-    Grassmannian geodesic (undirected lines).
-    Matches C++: dot > 0 ? acos(dot) : PI - acos(-dot)
-    """
-    dots = np.einsum('ij,ij->i', d_rotated, d_model)
-    return np.where(dots >= 0,
-                    np.arccos(np.clip( dots, -1.0, 1.0)),
-                    np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
+GRAPH_THRESH            = 0.05
 
 def compute_b_at_t(b_data: np.ndarray, d_data: np.ndarray,
                    t: np.ndarray) -> np.ndarray:
     """
     Closest-point-to-origin of the translated data line.
-    C++: b_data - d x (t x d)  =  b_data - (t - (t·d)d)
     Works for both single line (1-D) and batched (N, 3).
     """
     if b_data.ndim == 1:
         t_perp = t - np.dot(t, d_data) * d_data
         return b_data - t_perp
     else:
-        t_dot_d = d_data @ t                          # (N,)
-        t_perp  = t[None, :] - t_dot_d[:, None] * d_data  # (N,3)
+        t_dot_d = d_data @ t
+        t_perp  = t[None, :] - t_dot_d[:, None] * d_data
         return b_data - t_perp
 
 def disp_dist_batch(b_Rt: np.ndarray, b_model: np.ndarray) -> np.ndarray:
     """
-    Displacement distance used in C++ TranslationMCSearch.
-    b_Rt, b_model : (N, 3)  – the displacement vectors (NOT homogeneous yet).
-    C++: homogeneous [b; 1] normalized, then Grassmannian acos.
+    Displacement distance
     """
     ones = np.ones((len(b_Rt), 1))
     v1 = np.hstack([b_Rt,    ones])
@@ -59,15 +33,11 @@ def disp_dist_batch(b_Rt: np.ndarray, b_model: np.ndarray) -> np.ndarray:
     v1 /= np.linalg.norm(v1, axis=1, keepdims=True)
     v2 /= np.linalg.norm(v2, axis=1, keepdims=True)
     dots = np.einsum('ij,ij->i', v1, v2)
-    return np.where(dots >= 0,
-                    np.arccos(np.clip( dots, -1.0, 1.0)),
-                    np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
+    return np.where(dots >= 0, np.arccos(np.clip(dots, -1.0, 1.0)), np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
 
 def optimize_R(d_data: np.ndarray, d_model: np.ndarray,
                R_init: np.ndarray, opt_inlier_count: int):
     """
-    Python equivalent of C++ optimizer::optimize_R (line_fitting.cpp).
-
     Residual  : 1 - |dot(R·d_data[i], d_model[i])|
     Loss      : Cauchy(scale=2)  ⟹  log(1 + (r/2)²)
     Inlier cnt: acos threshold = 0.008 (hard-coded in C++, ≠ config thresh)
@@ -87,11 +57,11 @@ def optimize_R(d_data: np.ndarray, d_model: np.ndarray,
         d_r  = (Rm @ d_data.T).T
         absd = np.abs(np.einsum('ij,ij->i', d_r, d_model))
         res  = 1.0 - absd
-        return float(np.sum(np.log(1.0 + (res / 0.1) ** 2)))
+        return float(np.sum(np.log(1.0 + (res / 0.06) ** 2)))
 
     rvec0  = R_tool.from_matrix(R_init).as_rotvec()
     result = minimize(cost, rvec0, method='L-BFGS-B',
-                      options={'maxiter': 1000, 'ftol': 1e-14, 'gtol': 1e-9})
+                      options={'maxiter': 1000, 'ftol': 1e-16, 'gtol': 1e-12})
     R_opt  = R_tool.from_rotvec(result.x).as_matrix()
 
     # ── Step 3: count inliers at optimised R ──────────────────────────────────
@@ -126,10 +96,9 @@ def optimize_t(b_data: np.ndarray, d_data: np.ndarray,
             bRt = (R_opt @ bdt.T).T                        # (N,3)
             res = bRt - b_model                            # (N,3)
             rn  = np.linalg.norm(res, axis=1)              # (N,)
-            return float(np.sum(np.log(1.0 + (rn / 0.1) ** 2)))
+            return float(np.sum(np.log(1.0 + (rn / 2.0) ** 2)))
 
-        result = minimize(cost, t, method='L-BFGS-B',
-                          options={'maxiter': 500, 'ftol': 1e-14, 'gtol': 1e-9})
+        result = minimize(cost, t, method='L-BFGS-B', options={'maxiter': 500, 'ftol': 1e-14, 'gtol': 1e-9})
         t = result.x
 
         # C++ convergence check: sqrt(Σ psi²) where psi = disp_dist(R*b(t), b_model)
@@ -172,10 +141,9 @@ def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
         bRt = (R_opt @ bdt.T).T
         res = bRt - b_model
         rn  = np.linalg.norm(res, axis=1)
-        return float(np.sum(np.log(1.0 + (rn / 0.1) ** 2)))
+        return float(np.sum(np.log(1.0 + (rn / 2.0) ** 2)))
 
-    result = minimize(cost, t_init, method='L-BFGS-B',
-                      options={'maxiter': 1000, 'ftol': 1e-14, 'gtol': 1e-9})
+    result = minimize(cost, t_init, method='L-BFGS-B', options={'maxiter': 1000, 'ftol': 1e-14, 'gtol': 1e-9})
     t_opt = result.x
 
     # ── Count inliers at t_opt ────────────────────────────────────────────────
@@ -191,17 +159,15 @@ def optimize_t_MC(b_data: np.ndarray, d_data: np.ndarray,
 class GrassmannianBnB:
     def __init__(self, config: dict):
         self.thresh       = 0.002
-        self.trans_thresh = 0.002
-
-        # Translation search bounds (from config, matches C++ initNodeTrans_MC)
+        self.trans_thresh = 0.003
+        
         self.trans_min = np.array([
             config.get('transMinX', -0.5),
             config.get('transMinY', -0.5),
             config.get('transMinZ', -0.5),
         ])
         self.trans_width = config.get('transWidth', 1.0)
-
-        # Best estimates
+        
         self.best_R = np.eye(3)
         self.best_t = np.zeros(3)
         self.best_inlier_count = 0
@@ -230,7 +196,6 @@ class GrassmannianBnB:
                        d_dirs: np.ndarray) -> np.ndarray:
         """
         Branch-and-bound over full SO(3) (angle-axis [-π,π]³, width 2π).
-        Mirrors C++ RotationSearch() in l2l.cpp exactly.
         """
         # Seed with identity (C++ calls optimize_R on identity first)
         self.best_R, self.best_inlier_count = optimize_R(
@@ -298,13 +263,13 @@ class GrassmannianBnB:
 
                 heapq.heappush(heap,
                     (-ub, -new_w, new_level, list(child_corner), new_w))
-
+        
         print("Rotation Queue Empty.")
         print(f"Inlier num: {self.best_inlier_count}, UB: {last_ub}")
         return self.best_R
 
     # ──────────────────────────────────────────────────────────────────────────
-    #  Correspondence pairs  (mirrors C++ RotationSearch correspondence building)
+    #  Correspondence pairs
     # ──────────────────────────────────────────────────────────────────────────
 
     def get_potential_pairs(self, m_dirs: np.ndarray,
@@ -459,8 +424,7 @@ class GrassmannianBnB:
         print(f"Translation Inlier num: {self.best_inlier_count}, UB: {last_ub}")
         return self.best_t
 
-    def _trans_lb_ub(self, b_data, d_data, b_model, R,
-                     node_corner, w):
+    def _trans_lb_ub(self, b_data, d_data, b_model, R, node_corner, w):
         """
         Compute (lb, ub) for a translation node.
         center = corner + w/2

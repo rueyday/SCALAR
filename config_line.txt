@@ -15,5 +15,3 @@ rotMinY=-0.7854
 rotMinZ=-0.7854
 # Side length of each dimension of rotation cube (radians)
 rotWidth=1.5708
-
-# 0.008 for synthetic data

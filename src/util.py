@@ -1,18 +1,19 @@
 import numpy as np
 
-def load_lines(file_path: str) -> np.ndarray:
-    raw = np.loadtxt(file_path, skiprows=1)
-    sp  = raw[:, :3]
-    ep  = raw[:, 3:6]
+def compute_angle_errors(d_rotated: np.ndarray, d_model: np.ndarray) -> np.ndarray:
+    dots = np.einsum('ij,ij->i', d_rotated, d_model)
+    return np.where(dots >= 0, np.arccos(np.clip(dots, -1.0, 1.0)), 
+                    np.pi - np.arccos(np.clip(-dots, -1.0, 1.0)))
 
-    diff  = ep - sp
-    norms = np.linalg.norm(diff, axis=1, keepdims=True)
-    d_    = diff / (norms + 1e-12)
-
-    # b_ = d_ × m_ = sp - (sp·d_)·d_  Displacement: closest point to origin, foot of perpendicular from origin to line
-    sp_dot_d = np.einsum('ij,ij->i', sp, d_)
-    b_       = sp - sp_dot_d[:, None] * d_
-
-    data = np.hstack([sp, ep, d_])   # (N, 9)
-    
-    return data, b_
+def angle_axis_to_matrix(rvec: np.ndarray) -> np.ndarray:
+    angle = np.linalg.norm(rvec)
+    if angle < 1e-12:
+        return np.eye(3)
+    ax = rvec / angle
+    c, s, C = np.cos(angle), np.sin(angle), 1 - np.cos(angle)
+    x, y, z = ax
+    return np.array([
+        [c + x*x*C,     x*y*C - z*s,  x*z*C + y*s],
+        [y*x*C + z*s,   c + y*y*C,    y*z*C - x*s],
+        [z*x*C - y*s,   z*y*C + x*s,  c + z*z*C  ]
+    ])
