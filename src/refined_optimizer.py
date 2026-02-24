@@ -45,6 +45,7 @@ class GrassmannianRefine:
         self.pair_thresh = config.get('pairThresh', 0.03)
         self.best_R = np.eye(3)
         self.best_t = np.zeros(3)
+        self.best_s = 1.0
         self.max_rot_ang = [min(SQRT3 * ((2.0 * np.pi / (2.0 ** i)) / 2.0), np.pi) for i in range(30)]
 
     def solve_rotation(self, m_dirs, d_dirs):
@@ -79,47 +80,51 @@ class GrassmannianRefine:
                     heapq.heappush(heap, (-ub, -new_w, new_level, list(child_corner), new_w))
         return self.best_R
 
-    def solve_t_convex(self, b_data, d_data, b_model, R_opt, iterations=5):
-        t = self.best_t.copy()
-        for _ in range(iterations):
-            A_list, Y_list = [], []
-            bdt = compute_b_at_t(b_data, d_data, t)
-            weights = 1.0 / (1.0 + (np.linalg.norm((R_opt @ bdt.T).T - b_model, axis=1) / 0.05)**2)
-            for i in range(len(b_data)):
-                Ai = R_opt @ (np.eye(3) - np.outer(d_data[i], d_data[i]))
-                Yi = (R_opt @ b_data[i]) - b_model[i]
-                A_list.append(weights[i] * Ai)
-                Y_list.append(weights[i] * Yi)
-            
-            # Tikhonov regularization
-            A, Y = np.vstack(A_list), np.concatenate(Y_list)
-            AtA = A.T @ A + 1e-4 * np.eye(3)
-            AtY = A.T @ Y + 1e-4 * self.best_t
-            t = np.linalg.solve(AtA, AtY)
-        return t
+    def solve_translation(self, pairs, b_data, d_data, b_model, iterations=10):
+        if len(pairs) < 3: 
+            return self.best_t
 
-    def solve_translation_ransac(self, pairs, b_data, d_data, b_model, iterations=100):
-        if len(pairs) < 3: return self.best_t
         m_idx = np.array([p[0] for p in pairs])
         d_idx = np.array([p[1] for p in pairs])
         
-        max_inliers, best_t_found, best_mask = -1, self.best_t.copy(), None
+        b_d = b_data[d_idx]
+        d_d = d_data[d_idx]
+        b_m = b_model[m_idx]
         
-        for i in range(iterations):
-            sample_idx = np.random.choice(len(pairs), 3, replace=False)
-            t_hypo = self.solve_t_convex(b_data[d_idx[sample_idx]], d_data[d_idx[sample_idx]], 
-                                         b_model[m_idx[sample_idx]], self.best_R, iterations=1)
+        t = self.best_t.copy()
+        
+        for _ in range(iterations):
+            # Compute current displacement errors
+            # b_at_t = b_data - (t - (t·d)d)
+            bdt = compute_b_at_t(b_d, d_d, t)
+            rotated_bdt = (self.best_R @ bdt.T).T
             
-            bdt = compute_b_at_t(b_data[d_idx], d_data[d_idx], t_hypo)
-            mask = disp_dist_batch((self.best_R @ bdt.T).T, b_model[m_idx]) < self.trans_thresh
-            inlier_count = np.sum(mask)
-
-            if inlier_count > max_inliers:
-                max_inliers, best_t_found, best_mask = inlier_count, t_hypo, mask
-
-        if max_inliers >= 3:
-            self.best_t = self.solve_t_convex(b_data[d_idx[best_mask]], d_data[d_idx[best_mask]], 
-                                              b_model[m_idx[best_mask]], self.best_R, iterations=5)
+            # Calculate Robust Weights (Cauchy or Geman-McClure)
+            # We use the distance between the transformed observation and the model
+            errs = np.linalg.norm(rotated_bdt - b_m, axis=1)
+            sigma = 0.05  # Convergence depends heavily on this scale
+            weights = 1.0 / (1.0 + (errs / sigma)**2)**2 
+            
+            A_list, Y_list = [], []
+            for i in range(len(b_d)):
+                # Projection matrix (I - dd^T)
+                Pi = np.eye(3) - np.outer(d_d[i], d_d[i])
+                Ai = self.best_R @ Pi
+                Yi = (self.best_R @ b_d[i]) - b_m[i]
+                
+                A_list.append(weights[i] * Ai)
+                Y_list.append(weights[i] * Yi)
+                
+            A = np.vstack(A_list)
+            Y = np.concatenate(Y_list)
+            
+            t_new = np.linalg.lstsq(A, Y, rcond=None)[0]
+            
+            if np.linalg.norm(t_new - t) < 1e-6:
+                break
+            t = t_new
+            
+        self.best_t = t
         return self.best_t
 
     def get_potential_pairs(self, m_dirs, d_dirs, R_final):
