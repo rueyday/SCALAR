@@ -28,17 +28,18 @@ for frame_idx in range(NUM_FRAMES):
     start_time = time.perf_counter()
     R_rel = optimizer.solve_rotation(model_data[:, 6:9], data_data[:, 6:9])
     pairs = optimizer.get_potential_pairs(model_data[:, 6:9], data_data[:, 6:9], R_rel)
-    t_int = optimizer.solve_translation(pairs, data_b, data_data[:, 6:9], model_b, iterations=12)
+    t_int, s_int = optimizer.solve_sim3(pairs, data_b, data_data[:, 6:9], model_b, iterations=12)
     
     T_rel = np.eye(4)
-    T_rel[:3, :3], T_rel[:3, 3] = R_rel, - R_rel @ t_int
+    T_rel[:3, :3] = s_int * R_rel
+    T_rel[:3, 3] = -t_int
     T_abs = T_abs @ T_rel
 
     dt = time.perf_counter() - start_time
     t_abs = T_abs[:3, 3]
     q_abs = R_tool.from_matrix(T_abs[:3, :3]).as_quat()
 
-    print(f"Time: {dt:.4f}s | Pos: {t_abs.round(3)}")
+    print(f"Time: {dt:.4f}s | Pos: {t_abs.round(3)} | Scale: {s_int:.3f}")
     Exexution_time[frame_idx] = dt
 
     with open(OUTPUT_FILE, 'a') as f:

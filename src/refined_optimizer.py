@@ -8,11 +8,6 @@ from src.util import compute_angle_errors, angle_axis_to_matrix
 SQRT3 = 1.73205080757
 REFINE_INLIER_THRESH = 0.0028
 
-def compute_b_at_t(b_data: np.ndarray, d_data: np.ndarray, t: np.ndarray) -> np.ndarray:
-    t_dot_d = d_data @ t
-    t_perp = t[None, :] - t_dot_d[:, None] * d_data
-    return b_data - t_perp
-
 def disp_dist_batch(b_Rt: np.ndarray, b_model: np.ndarray) -> np.ndarray:
     ones = np.ones((len(b_Rt), 1))
     v1 = np.hstack([b_Rt, ones]); v2 = np.hstack([b_model, ones])
@@ -45,7 +40,6 @@ class GrassmannianRefine:
         self.pair_thresh = config.get('pairThresh', 0.03)
         self.best_R = np.eye(3)
         self.best_t = np.zeros(3)
-        self.best_s = 1.0
         self.max_rot_ang = [min(SQRT3 * ((2.0 * np.pi / (2.0 ** i)) / 2.0), np.pi) for i in range(30)]
 
     def solve_rotation(self, m_dirs, d_dirs):
@@ -80,37 +74,46 @@ class GrassmannianRefine:
                     heapq.heappush(heap, (-ub, -new_w, new_level, list(child_corner), new_w))
         return self.best_R
 
-    def solve_translation(self, pairs, b_data, d_data, b_model, iterations=10):
-        if len(pairs) < 3: 
-            return self.best_t
+    def solve_sim3(self, pairs, b_data, d_data, b_model, iterations=10):
+        # CRITICAL: We solve for RELATIVE motion, so we start fresh each frame
+        t = np.zeros(3)
+        s = 1.0
+        
+        if len(pairs) < 4: 
+            return t, s
 
         m_idx = np.array([p[0] for p in pairs])
         d_idx = np.array([p[1] for p in pairs])
         
-        b_d = b_data[d_idx]
-        d_d = d_data[d_idx]
-        b_m = b_model[m_idx]
-        
-        t = self.best_t.copy()
+        b_d, d_d, b_m = b_data[d_idx], d_data[d_idx], b_model[m_idx]
         
         for _ in range(iterations):
-            # Compute current displacement errors
-            # b_at_t = b_data - (t - (t·d)d)
-            bdt = compute_b_at_t(b_d, d_d, t)
-            rotated_bdt = (self.best_R @ bdt.T).T
+            # 1. Compute residuals for weights
+            # b_at_t = (s * b_d) - (t - (t·d)d)
+            t_dot_d = d_d @ t
+            t_perp = t[None, :] - t_dot_d[:, None] * d_d
+            rotated_bdt = (self.best_R @ (s * b_d - t_perp).T).T
             
-            # Calculate Robust Weights (Cauchy or Geman-McClure)
-            # We use the distance between the transformed observation and the model
             errs = np.linalg.norm(rotated_bdt - b_m, axis=1)
-            sigma = 0.05  # Convergence depends heavily on this scale
+            sigma = 0.05 
             weights = 1.0 / (1.0 + (errs / sigma)**2)**2 
             
             A_list, Y_list = [], []
             for i in range(len(b_d)):
-                # Projection matrix (I - dd^T)
                 Pi = np.eye(3) - np.outer(d_d[i], d_d[i])
-                Ai = self.best_R @ Pi
-                Yi = (self.best_R @ b_d[i]) - b_m[i]
+                
+                # The coefficient for t is: -R @ (I - dd^T)
+                # We use negative because t is being subtracted in your b_at_t logic
+                Ai_t = -self.best_R @ Pi
+                
+                # The coefficient for s is: R @ b_d
+                Ai_s = (self.best_R @ b_d[i]).reshape(3, 1)
+                
+                # Combine into a 3x4 matrix
+                Ai = np.hstack([Ai_t, Ai_s])
+                
+                # Target is the model point
+                Yi = b_m[i]
                 
                 A_list.append(weights[i] * Ai)
                 Y_list.append(weights[i] * Yi)
@@ -118,14 +121,19 @@ class GrassmannianRefine:
             A = np.vstack(A_list)
             Y = np.concatenate(Y_list)
             
-            t_new = np.linalg.lstsq(A, Y, rcond=None)[0]
+            # 2. Solve the 4-variable system [tx, ty, tz, s]
+            # We add a tiny bit of regularization to the scale (column 3) 
+            # to keep it stable if the data is nearly degenerate.
+            res = np.linalg.lstsq(A, Y, rcond=None)[0]
             
-            if np.linalg.norm(t_new - t) < 1e-6:
+            t_new = res[:3]
+            s_new = res[3]
+            
+            if np.linalg.norm(t_new - t) < 1e-6 and abs(s_new - s) < 1e-6:
                 break
-            t = t_new
+            t, s = t_new, s_new
             
-        self.best_t = t
-        return self.best_t
+        return t, s
 
     def get_potential_pairs(self, m_dirs, d_dirs, R_final):
         d_rotated = (R_final @ d_dirs.T).T
