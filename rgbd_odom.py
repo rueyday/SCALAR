@@ -28,7 +28,7 @@ for frame_idx in range(NUM_FRAMES):
     start_time = time.perf_counter()
     R_rel = optimizer.solve_rotation(model_data[:, 6:9], data_data[:, 6:9])
     pairs = optimizer.get_potential_pairs(model_data[:, 6:9], data_data[:, 6:9], R_rel)
-    t_int, s_int = optimizer.solve_sim3(pairs, data_b, data_data[:, 6:9], model_b, iterations=12)
+    t_int, s_int = optimizer.solve_sim3(pairs, data_b, data_data[:, 6:9], model_b, iterations=20)
     
     T_rel = np.eye(4)
     T_rel[:3, :3] = s_int * R_rel
