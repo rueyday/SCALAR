@@ -2,7 +2,6 @@ import numpy as np
 import random
 
 def skew(x):
-    """Returns the skew-symmetric matrix of a 3D vector."""
     return np.array([[0, -x[2], x[1]],
                      [x[2], 0, -x[0]],
                      [-x[1], x[0], 0]], dtype=np.float32)
@@ -36,14 +35,12 @@ def best_fit_transform(plucker1, plucker2):
     return rotation_est, trans_est
 
 def run_ransac(p1, p2, max_iterations=500, threshold=0.05):
-    """RANSAC wrapper to find the best R, t and inlier mask."""
     best_ic = 0
     best_model = (np.eye(3), np.zeros((3, 1)))
     best_mask = None
     N = p1.shape[1]
     
     if N < 2: return None, None, 0, None
-
     for _ in range(max_iterations):
         # Sample 2 lines (minimal set for 6-DOF)
         idx = np.random.choice(N, 2, replace=False)
@@ -74,4 +71,4 @@ def run_ransac(p1, p2, max_iterations=500, threshold=0.05):
         final_R, final_t = best_fit_transform(p1[:, best_mask], p2[:, best_mask])
         return final_R, final_t, best_ic, best_mask
     
-    return best_model[0], best_model[1], best_ic, best_mask
+    return best_model[0], best_model[1], best_ic
