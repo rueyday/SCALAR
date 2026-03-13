@@ -4,9 +4,6 @@ import numpy as np
 import open3d as o3d
 from depth_anything_3.api import DepthAnything3
 
-# ─────────────────────────────────────────────
-# 1. Setup Paths
-# ─────────────────────────────────────────────
 data_path    = "/home/rueyday/Downloads/chess/seq-01"
 export_path  = "./da3_results_chess"
 os.makedirs(export_path, exist_ok=True)
@@ -14,15 +11,8 @@ os.makedirs(export_path, exist_ok=True)
 FRAMES_TO_TEST = 75
 DEVICE         = "cuda" if torch.cuda.is_available() else "cpu"
 
-# ─────────────────────────────────────────────
-# 2. Load Model
-# ─────────────────────────────────────────────
-print("Loading DA3 Nested-Giant model...")
 model = DepthAnything3.from_pretrained("depth-anything/DA3NESTED-GIANT-LARGE").to(DEVICE)
 
-# ─────────────────────────────────────────────
-# 3. Gather Images + GT Poses
-# ─────────────────────────────────────────────
 image_paths = sorted([
     os.path.join(data_path, f) for f in os.listdir(data_path)
     if f.endswith('.color.png')
@@ -37,9 +27,6 @@ assert len(image_paths) == len(gt_pose_paths), \
     f"Mismatch: {len(image_paths)} images vs {len(gt_pose_paths)} poses"
 print(f"Found {len(image_paths)} frames.")
 
-# ─────────────────────────────────────────────
-# 4. Run Inference
-# ─────────────────────────────────────────────
 print("Running inference...")
 prediction = model.inference(
     image=image_paths,
