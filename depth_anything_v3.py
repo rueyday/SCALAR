@@ -226,9 +226,6 @@ pcd.estimate_normals(
 )
 print("Normals estimated.")
 
-# ─────────────────────────────────────────────
-# 13. Save
-# ─────────────────────────────────────────────
 ply_file = os.path.join(export_path, "stairs_metric_map.ply")
 o3d.io.write_point_cloud(ply_file, pcd)
 print(f"\n✓ Metric map saved → {ply_file}")
@@ -266,9 +263,6 @@ else:
     print("Could not compute scale (insufficient pose pairs).")
 print("─────────────────────────────────────────────\n")
 
-# ─────────────────────────────────────────────
-# 15. Visualise
-# ─────────────────────────────────────────────
 print("Opening 3D Visualiser…")
 o3d.visualization.draw_geometries(
     [pcd],

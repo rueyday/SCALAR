@@ -12,7 +12,7 @@ from gluestick.models.two_view_pipeline import TwoViewPipeline
 
 def main():
     data_path = Path("/home/rueyday/Downloads/chess/seq-01")
-    num_frames = 1000
+    num_frames = 50
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     
     # 7-Scenes standard Kinect Intrinsics
