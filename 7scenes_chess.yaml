@@ -1,0 +1,76 @@
+%YAML:1.0
+
+#--------------------------------------------------------------------------------------------
+# Camera Parameters — Microsoft Kinect v1  (used in 7-Scenes / chess)
+# Resolution: 640 × 480
+# Reference: Shotton et al., "Scene Coordinate Regression Forests …", CVPR 2013
+#--------------------------------------------------------------------------------------------
+
+Camera.type: "PinHole"
+
+# Intrinsics
+Camera.fx: 585.0
+Camera.fy: 585.0
+Camera.cx: 320.0
+Camera.cy: 240.0
+
+# Distortion coefficients (Kinect factory-calibrated, nearly zero)
+Camera.k1:  0.0
+Camera.k2:  0.0
+Camera.p1:  0.0
+Camera.p2:  0.0
+
+Camera.width:  640
+Camera.height: 480
+
+# Frames per second
+Camera.fps: 30.0
+
+# 1 = RGB,  0 = BGR (OpenCV default is BGR; Kinect outputs RGB)
+Camera.RGB: 1
+
+#--------------------------------------------------------------------------------------------
+# ORB Parameters
+#--------------------------------------------------------------------------------------------
+
+# Number of features per frame
+ORBextractor.nFeatures: 1000
+
+# Scale factor between levels in the scale pyramid
+ORBextractor.scaleFactor: 1.2
+
+# Number of levels in the scale pyramid
+ORBextractor.nLevels: 8
+
+# Fast threshold (first pass)
+ORBextractor.iniThFAST: 20
+
+# Fast threshold (second pass, if not enough corners found)
+ORBextractor.minThFAST: 7
+
+#--------------------------------------------------------------------------------------------
+# Viewer Parameters
+#--------------------------------------------------------------------------------------------
+Viewer.KeyFrameSize: 0.05
+Viewer.KeyFrameLineWidth: 1.0
+Viewer.GraphLineWidth: 0.9
+Viewer.PointSize: 2.0
+Viewer.CameraSize: 0.08
+Viewer.CameraLineWidth: 3.0
+Viewer.ViewpointX: 0.0
+Viewer.ViewpointY: -0.7
+Viewer.ViewpointZ: -1.8
+Viewer.ViewpointF: 500.0
+
+#--------------------------------------------------------------------------------------------
+# Depth-camera Parameters
+#--------------------------------------------------------------------------------------------
+
+# Depth-map values factor: depth_in_meters = pixel_value / DepthMapFactor
+# 7-Scenes stores depth in mm (uint16) → factor = 1000
+DepthMapFactor: 1000.0
+
+# Close/far threshold — points beyond b*ThDepth metres are treated as far
+# For Kinect b ≈ 0.075 m (baseline of IR projector / camera)
+Camera.bf: 40.0
+ThDepth: 40.0
