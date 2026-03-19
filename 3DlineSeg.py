@@ -29,13 +29,10 @@ image_paths = sorted(
 
 assert len(image_paths) > 0, f"No .color.png files found in {DATA_PATH}"
 print(f"Found {len(image_paths)} RGB frames.")
-print(f"\nLoading DA3 model: {DA3_MODEL_NAME}")
 da3 = DepthAnything3.from_pretrained(DA3_MODEL_NAME).to(DEVICE)
-
-print("Running DA3 inference on RGB frames…")
 prediction = da3.inference(
     image=image_paths,
-    use_ray_pose=True   # globally-aligned metric output
+    use_ray_pose=True
 )
 
 def to_np(x):
@@ -51,7 +48,7 @@ raw_colors      = to_np(prediction.processed_images) # (N, 3, H, W)
 N, H, W = all_depths.shape
 print(f"DA3 output — {N} frames, {H}×{W} px")
 
-# ── Normalise extrinsics → (N, 4, 4) ──────────────────────────────────────────
+# Normalise extrinsics (N, 4, 4)
 if _extrinsics_raw.ndim == 2:
     _extrinsics_raw = np.tile(_extrinsics_raw[None], (N, 1, 1))
 
@@ -60,14 +57,9 @@ if _extrinsics_raw.shape[-2:] == (3, 4):
     bottom[:, 0, 3] = 1.0
     all_extrinsics = np.concatenate([_extrinsics_raw, bottom], axis=1)
     print("Padded extrinsics (3×4) → (4×4)")
-elif _extrinsics_raw.shape[-2:] == (4, 4):
-    all_extrinsics = _extrinsics_raw
-    print("Extrinsics already (4×4)")
-else:
-    raise ValueError(f"Unexpected extrinsics shape: {_extrinsics_raw.shape}")
 
-# ── Intrinsics → (N, 3, 3) ────────────────────────────────────────────────────
-K_np = K_raw if K_raw.ndim == 3 else np.tile(K_raw[None], (N, 1, 1))   # (N,3,3)
+# Intrinsics (N, 3, 3)
+K_np = K_raw if K_raw.ndim == 3 else np.tile(K_raw[None], (N, 1, 1))
 
 # ── Detect extrinsic convention (camera-to-world vs world-to-camera) ──────────
 ratios = []
@@ -76,26 +68,11 @@ for i in range(min(5, N)):
     if t_norm > 1e-6:
         ratios.append(t_norm)
 
-USE_INVERSE = False   # default: camera-to-world
-if len(ratios) >= 2:
-    # DA3 typically outputs c2w; if the first frame is the identity origin
-    # (norm ≈ 0) that is fine — we don't invert.
-    # A heuristic: if ALL norms are tiny the output is w2c.
-    if np.median(ratios) < 0.01:
-        USE_INVERSE = True
-        print("⚠  Detected world-to-camera convention — will invert extrinsics.")
-    else:
-        print(f"✓  Camera-to-world convention (median |t| = {np.median(ratios):.4f} m).")
-
 def cam_to_world(idx: int) -> np.ndarray:
     """Return (4,4) camera-to-world matrix for frame idx."""
     T = all_extrinsics[idx]
-    return np.linalg.inv(T) if USE_INVERSE else T
+    return np.linalg.inv(T)
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# 3. GlueStick — Line Detection
-# ═══════════════════════════════════════════════════════════════════════════════
-print(f"\nLoading GlueStick…")
 gs_conf = {
     'name': 'two_view_pipeline',
     'use_lines': True,
@@ -171,9 +148,7 @@ for i in range(N):
 
 print(f"Lifted {len(all_world_lines):,} line segments.")
 
-# ═══════════════════════════════════════════════════════════════════════════════
 # 4. Build Open3D LineSet and save
-# ═══════════════════════════════════════════════════════════════════════════════
 if all_world_lines:
     pts_l, edges_l, colors_l = [], [], []
     for j, ((p1, p2), col) in enumerate(zip(all_world_lines, all_line_colors)):
@@ -193,9 +168,7 @@ else:
     line_set = None
     print("⚠  No valid lines — line set skipped.")
 
-# ═══════════════════════════════════════════════════════════════════════════════
 # 5. Point Cloud — vectorised GPU back-projection (from DA3 depth)
-# ═══════════════════════════════════════════════════════════════════════════════
 print(f"\nLifting {N} frames to metric 3D point cloud on {DEVICE.upper()}…")
 
 # Per-frame colour normalisation — handle (N,3,H,W) or (N,H,W,3)
@@ -208,12 +181,7 @@ colors_t = ((colors_t - c_min) / (c_max - c_min + 1e-8)).clamp(0, 1)
 depth_t = torch.from_numpy(all_depths).to(DEVICE)   # (N, H, W)
 
 # Build (N, 4, 4) camera-to-world tensors
-if USE_INVERSE:
-    T_all = torch.linalg.inv(
-        torch.from_numpy(all_extrinsics).float().to(DEVICE))
-else:
-    T_all = torch.from_numpy(all_extrinsics).float().to(DEVICE)
-
+T_all = torch.linalg.inv(torch.from_numpy(all_extrinsics).float().to(DEVICE))
 K_t  = torch.from_numpy(K_np).float().to(DEVICE)   # (N, 3, 3)
 fx_t, fy_t = K_t[:, 0, 0], K_t[:, 1, 1]
 cx_t, cy_t = K_t[:, 0, 2], K_t[:, 1, 2]
@@ -250,8 +218,6 @@ print(f"Raw points: {len(pts_final):,}")
 pcd = o3d.geometry.PointCloud()
 pcd.points = o3d.utility.Vector3dVector(pts_final)
 pcd.colors = o3d.utility.Vector3dVector(clrs_final)
-
-print("Voxel downsampling…")
 pcd = pcd.voxel_down_sample(voxel_size=VOXEL_SIZE)
 print(f"After voxel downsample: {len(pcd.points):,}")
 
@@ -265,9 +231,8 @@ pcd.estimate_normals(
 
 pcd_ply = str(EXPORT_PATH / "pointcloud_metric.ply")
 o3d.io.write_point_cloud(pcd_ply, pcd)
-print(f"✓ Point cloud saved → {pcd_ply}")
+print(f"Point cloud saved → {pcd_ply}")
 
-print("\n── Window 1 / 2 : RGB Point Cloud ──────────────────────────────────────────")
 o3d.visualization.draw_geometries(
     [pcd],
     window_name="DA3 — Metric RGB Point Cloud",
@@ -276,14 +241,10 @@ o3d.visualization.draw_geometries(
     point_show_normal=False,
 )
 
-if line_set is not None:
-    print("── Window 2 / 2 : GlueStick 3-D Line Set ───────────────────────────────────")
-    line_set.paint_uniform_color([0.0, 1.0, 0.0])
-    o3d.visualization.draw_geometries(
-        [line_set],
-        window_name="GlueStick — World-Space Line Set",
-        width=1280,
-        height=720,
-    )
-else:
-    print("⚠  No line set to display.")
+line_set.paint_uniform_color([0.0, 1.0, 0.0])
+o3d.visualization.draw_geometries(
+    [line_set],
+    window_name="GlueStick — World-Space Line Set",
+    width=1280,
+    height=720,
+)
