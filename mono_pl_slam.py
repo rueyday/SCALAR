@@ -2,6 +2,7 @@ import sys, os, glob, time
 import cv2
 import numpy as np
 import torch
+import open3d as o3d
 from pathlib import Path
 from scipy.spatial.transform import Rotation
 
@@ -23,6 +24,7 @@ MIN_INLIERS         = 30    # reject frame if fewer inliers
 # Triangulation: discard points too close / too far
 TRI_NEAR = 0.05   # m (relative scale)
 TRI_FAR  = 50.0   # m (relative scale)
+MAX_FRAMES = 200
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # ─────────────────────────────────────────────────────────────────────────────
@@ -45,6 +47,7 @@ print("GlueStick loaded.")
 
 # ── Dataset ───────────────────────────────────────────────────────────────────
 image_paths = sorted(DATA_PATH.glob("frame-*.color.png"))
+image_paths = image_paths[:MAX_FRAMES]
 N = len(image_paths)
 print(f"Found {N} frames to process.")
 
@@ -213,28 +216,32 @@ with open(tum_path, "w") as f:
                 f"{q[0]:.6f} {q[1]:.6f} {q[2]:.6f} {q[3]:.6f}\n")
 print(f"✓ Trajectory saved  → {tum_path}  ({len(poses)} poses)")
 
-# ── Save line cloud as PLY (edge-list format) ─────────────────────────────────
-ply_path = OUT_DIR / "lines_3d.ply"
 if world_lines:
-    pts   = []
-    edges = []
+    print("\nPreparing Open3D Visualization...")
+    pts_l = []
+    edges_l = []
+    
     for j, (p1, p2) in enumerate(world_lines):
-        pts.extend([p1, p2])
-        edges.append((2 * j, 2 * j + 1))
-    pts   = np.array(pts,   dtype=np.float32)
-    edges = np.array(edges, dtype=np.int32)
+        pts_l.extend([p1.astype(np.float64), p2.astype(np.float64)])
+        edges_l.append([2 * j, 2 * j + 1])
 
-    with open(ply_path, "w") as f:
-        f.write("ply\nformat ascii 1.0\n")
-        f.write(f"element vertex {len(pts)}\n")
-        f.write("property float x\nproperty float y\nproperty float z\n")
-        f.write(f"element edge {len(edges)}\n")
-        f.write("property int vertex1\nproperty int vertex2\n")
-        f.write("end_header\n")
-        for p in pts:
-            f.write(f"{p[0]:.6f} {p[1]:.6f} {p[2]:.6f}\n")
-        for e in edges:
-            f.write(f"{e[0]} {e[1]}\n")
-    print(f"✓ Line cloud saved  → {ply_path}  ({len(world_lines):,} segments)")
+    # Create LineSet object
+    line_set = o3d.geometry.LineSet()
+    line_set.points = o3d.utility.Vector3dVector(np.array(pts_l))
+    line_set.lines = o3d.utility.Vector2iVector(np.array(edges_l))
+    
+    # Paint it bright green as requested
+    line_set.paint_uniform_color([0.0, 1.0, 0.0])
 
-print(f"\nAll outputs in: {OUT_DIR.resolve()}")
+    # Add a coordinate frame so you can see the world origin
+    coord_frame = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.5, origin=[0, 0, 0])
+
+    print("Launching Visualizer...")
+    o3d.visualization.draw_geometries(
+        [line_set, coord_frame],
+        window_name="GlueStick — Monocular World-Space Line Set",
+        width=1280,
+        height=720,
+    )
+else:
+    print("⚠ No lines were triangulated. Visualization skipped.")
