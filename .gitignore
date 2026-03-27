@@ -1,3 +1,10 @@
+### Thirdparty — exclude build artifacts and large vocab files ###
+Thirdparty/*/build/
+Thirdparty/*/lib/
+Thirdparty/*/3rdparty/*/build/
+Thirdparty/pl-slam/vocabulary/mapir_*.yml
+Thirdparty/pl-slam/vocabulary/voc.tar.gz
+
 ### General ###
 .DS_Store
 Thumbs.db
