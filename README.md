@@ -1,6 +1,6 @@
 # Scale-Aware Cross-Modal SLAM — 7-Scenes Chess
 
-A research pipeline comparing multiple SLAM systems on the [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) chess dataset. Runs PL-SLAM (points + lines, stereo) and ORB-SLAM3 (RGB-D), evaluates trajectories with `evo`, and visualises maps and trajectories with Open3D.
+A research pipeline comparing multiple SLAM systems on the [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) chess dataset. The core research goal is **scale-aware cross-modal registration**: recovering metric scale from a monocular (RGB-only) line map by registering it against an RGBD line map.
 
 ---
 
@@ -8,26 +8,35 @@ A research pipeline comparing multiple SLAM systems on the [7-Scenes](https://ww
 
 ```
 .
-├── run_plslam_chess.py        ← PL-SLAM pipeline (RGB or RGBD mode)
-├── run_orbslam_chess.py       ← ORB-SLAM3 RGBD pipeline
-├── visualize_results.py       ← Combined map + trajectory viewer
+├── run_plslam_chess.py           ← PL-SLAM pipeline (RGBD mode only — see note below)
+├── run_orbslam_chess.py          ← ORB-SLAM3 RGBD pipeline
+├── visualize_results.py          ← Combined map + trajectory viewer
+├── mono_pl_slam.py               ← Monocular line SLAM via GlueStick (no depth)
+├── rgbd_odom_ransac.py           ← Cross-modal scale recovery (Plücker RANSAC)
 │
-├── 7scenes_chess.yaml         ← PL-SLAM camera config (Kinect v1)
-├── 7scenes_chess_rgbd.yaml    ← ORB-SLAM3 RGBD camera config
-├── prepare.py                 ← Convert 7-Scenes → ORB-SLAM3 TUM format
-├── eval_plslam_rgbd.py        ← Standalone evo evaluator for PL-SLAM
+├── 7scenes_chess.yaml            ← PL-SLAM camera config (Kinect v1)
+├── 7scenes_chess_rgbd.yaml       ← ORB-SLAM3 RGBD camera config
+├── prepare.py                    ← Convert 7-Scenes → ORB-SLAM3 TUM format
+├── eval_plslam_rgbd.py           ← Standalone evo evaluator for PL-SLAM
 │
 ├── Thirdparty/
-│   ├── pl-slam/               ← PL-SLAM (patched for OpenCV 4 + GCC 13)
-│   │   └── build/plslam_dataset_no_mrpt   ← compiled binary
-│   └── stvo-pl/               ← Stereo VO frontend (dependency of PL-SLAM)
+│   ├── pl-slam/                  ← PL-SLAM stereo (patched for OpenCV 4 + GCC 13)
+│   │   └── build/plslam_dataset_no_mrpt
+│   └── stvo-pl/                  ← Stereo VO frontend (PL-SLAM dependency)
 │
-├── create_stereo_from_rgbd    ← Synthesise right image from depth (metric)
-├── create_stereo_from_rgb     ← Synthesise right image from RGB only
+├── create_stereo_from_rgbd       ← Synthesise right image from depth (metric)
+├── create_stereo_from_rgb        ← Synthesise right image from RGB only (deprecated — see note)
 │
-├── pl_slam_results/           ← PL-SLAM RGBD output
-├── pl_slam_results_rgbonly/   ← PL-SLAM RGB-only output
-└── orbslam3_results/chess/    ← ORB-SLAM3 output (created at runtime)
+├── pl_slam_results/              ← PL-SLAM RGBD output
+├── pl_slam_results_rgbonly/      ← Structure-PLP-SLAM monocular output (RGB-only baseline)
+└── orbslam3_results/chess/       ← ORB-SLAM3 output (created at runtime)
+```
+
+**External dependency (not in this repo):**
+
+```
+~/Structure-PLP-SLAM/             ← Monocular point+line SLAM (RGB-only baseline system)
+~/ORB_SLAM3/                      ← ORB-SLAM3 RGBD
 ```
 
 ---
@@ -36,14 +45,16 @@ A research pipeline comparing multiple SLAM systems on the [7-Scenes](https://ww
 
 | Requirement | Notes |
 |-------------|-------|
-| Python ≥ 3.10 | f-string `|` union types used |
+| Python ≥ 3.10 | |
 | `open3d` | `pip install open3d` |
 | `scipy` | `pip install scipy` |
 | `opencv-python` | `pip install opencv-python` |
 | `evo` | `pip install evo` |
+| `msgpack` | `pip install msgpack` — needed for Structure-PLP-SLAM map extraction |
 | `matplotlib` | `pip install matplotlib` (for error colourmap) |
 | ORB-SLAM3 built at `~/ORB_SLAM3` | See [Building ORB-SLAM3](#building-orb-slam3) |
-| `xvfb-run` | `sudo apt install xvfb` — only needed for headless ORB-SLAM3 |
+| Structure-PLP-SLAM built at `~/Structure-PLP-SLAM` | See [Building Structure-PLP-SLAM](#building-structure-plp-slam) |
+| `xvfb-run` | `sudo apt install xvfb` — needed for headless GUI SLAM systems |
 
 ---
 
@@ -66,27 +77,227 @@ A different root can be passed to any script via `--chess-root /your/path`.
 
 ---
 
-## PL-SLAM pipeline
+## RGB-only baseline: why fake stereo fails
 
-`run_plslam_chess.py` drives the full PL-SLAM workflow in four automatic steps.
+PL-SLAM is a **stereo-only** system. An earlier approach attempted to feed it RGB-only input by synthesising a right image via a fixed horizontal pixel shift (`create_stereo_from_rgb`). **This approach is broken and has been superseded.**
 
-### Modes
+The fundamental problem is not just scale ambiguity. A constant pixel shift assumes the entire scene is a flat plane at a single fixed depth. In reality:
 
-| Mode | Stereo synthesis | Baseline | Scale |
-|------|-----------------|----------|-------|
-| `rgbd` | `create_stereo_from_rgbd` — uses depth map | 0.1 m (physical) | **metric** |
-| `rgb` | `create_stereo_from_rgb` — fixed 20-pixel shift | 0.038 m (arbitrary) | relative |
+- A near object (chess board at ~0.5 m) should produce a large disparity.
+- A far object (monitor at ~1.5 m) should produce a small disparity.
+- The fake right image gives every pixel the **same 20 px disparity**.
 
-RGBD mode back-projects depth pixels to obtain a geometrically consistent right image. RGB-only mode shifts every pixel by a constant disparity, demonstrating monocular scale ambiguity.
+PL-SLAM's stereo front-end triangulates features from this right image and places everything at the same virtual depth — a degenerate flat world. As the camera moves, the system cannot consistently track features across frames because the implied depth is wrong everywhere. The result is a map where large-contrast features (e.g. the monitor) appear scattered throughout the scene.
+
+The `rgb` mode of `run_plslam_chess.py` is kept in the codebase for reference but **should not be used as the monocular baseline** in the research pipeline.
+
+---
+
+## RGB-only baseline: Structure-PLP-SLAM (monocular)
+
+The correct RGB-only baseline is **Structure-PLP-SLAM** running in monocular mode. It performs genuine monocular SLAM with both point and line features, using a proper Essential-matrix initialisation and keyframe-based triangulation. The resulting map has correct 3D structure up to an unknown scale factor — which is exactly what the cross-modal scale recovery pipeline is designed to resolve.
+
+### Building Structure-PLP-SLAM
+
+```bash
+git clone https://github.com/PeterFWS/Structure-PLP-SLAM ~/Structure-PLP-SLAM
+cd ~/Structure-PLP-SLAM
+```
+
+Structure-PLP-SLAM depends on the `shinsumicco/DBoW2` fork (not the standard `dorian3d/DBoW2`):
+
+```bash
+git clone https://github.com/shinsumicco/DBoW2.git /tmp/DBoW2
+cd /tmp/DBoW2 && mkdir build && cd build
+cmake .. -DCMAKE_INSTALL_PREFIX=~/.local && make -j$(nproc) && make install
+```
+
+Then build the main project:
+
+```bash
+cd ~/Structure-PLP-SLAM && mkdir build && cd build
+cmake .. -DCMAKE_INSTALL_PREFIX=~/.local
+make -j$(nproc)
+```
+
+**Known build issues on OpenCV 4 + GCC 13:**
+
+| Error | Fix |
+|-------|-----|
+| `CV_INTER_LINEAR` undeclared | Add `-DCV_INTER_LINEAR=cv::INTER_LINEAR` to `src/PLPSLAM/CMakeFiles/PLPSLAM.dir/flags.make` |
+| `number_t` not in scope | Create a compatibility header with `using number_t = double;` and inject via `-include` flag |
+| `g2o::make_unique` not found | Add forwarding shim to the compatibility header |
+| `std::setprecision` missing include | Add `#include <iomanip>` to the compatibility header |
+
+### Running on chess seq-01
+
+**Step 1 — prepare the dataset in TUM format:**
+
+```bash
+python3 - << 'EOF'
+import os, pathlib
+
+seq_dir = pathlib.Path('/home/rueyday/Downloads/chess/seq-01')
+out_dir = pathlib.Path('/tmp/chess_plp')
+rgb_dir = out_dir / 'rgb'
+rgb_dir.mkdir(parents=True, exist_ok=True)
+
+frames = sorted(seq_dir.glob('frame-*.color.png'))
+for i, f in enumerate(frames):
+    link = rgb_dir / f'{i:06d}.png'
+    if not link.exists():
+        link.symlink_to(f)
+
+with open(out_dir / 'rgb.txt', 'w') as fp:
+    fp.write('# color images\n# timestamp filename\n#\n')
+    for i in range(len(frames)):
+        fp.write(f'{i / 30.0:.6f} rgb/{i:06d}.png\n')
+
+depth_dir = out_dir / 'depth'
+depth_dir.mkdir(exist_ok=True)
+depth_frames = sorted(seq_dir.glob('frame-*.depth.png'))
+with open(out_dir / 'depth.txt', 'w') as fp:
+    fp.write('# depth images\n# timestamp filename\n#\n')
+    for i, f in enumerate(depth_frames):
+        link = depth_dir / f'{i:06d}.png'
+        if not link.exists():
+            link.symlink_to(f)
+        fp.write(f'{i / 30.0:.6f} depth/{i:06d}.png\n')
+EOF
+```
+
+The camera config for Kinect v1 is at `/tmp/chess_plp/kinect_v1_mono.yaml`:
+
+```yaml
+Camera.name: "Kinect v1 monocular"
+Camera.setup: "monocular"
+Camera.model: "perspective"
+Camera.fx: 525.0
+Camera.fy: 525.0
+Camera.cx: 319.5
+Camera.cy: 239.5
+Camera.k1: 0.0  Camera.k2: 0.0  Camera.p1: 0.0  Camera.p2: 0.0  Camera.k3: 0.0
+Camera.fps: 30.0
+Camera.cols: 640
+Camera.rows: 480
+```
+
+**Step 2 — run SLAM:**
+
+```bash
+# Must be run from ~/Structure-PLP-SLAM (binary looks for planar_mapping_parameters.yaml here)
+cd ~/Structure-PLP-SLAM
+xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
+  -v ./orb_vocab/orb_vocab.dbow2 \
+  -d /tmp/chess_plp \
+  -c /tmp/chess_plp/kinect_v1_mono.yaml \
+  --no-sleep --auto-term --eval-log \
+  -p /tmp/chess_plp_map.db
+```
+
+This writes `frame_trajectory.txt`, `keyframe_trajectory.txt`, and `track_times.txt` into `~/Structure-PLP-SLAM/`, and the map database to `/tmp/chess_plp_map.db` (MessagePack format).
+
+**Step 3 — convert to the shared result format:**
+
+```bash
+python3 << 'EOF'
+import numpy as np, msgpack, shutil
+from pathlib import Path
+from scipy.spatial.transform import Rotation
+
+OUT_DIR = Path("pl_slam_results_rgbonly")
+SEQ_DIR = Path("/home/rueyday/Downloads/chess/seq-01")
+TRAJ_IN = Path("/home/rueyday/Structure-PLP-SLAM/frame_trajectory.txt")
+MAP_DB  = Path("/tmp/chess_plp_map.db")
+FPS     = 30.0
+OUT_DIR.mkdir(exist_ok=True)
+
+# frame_trajectory.txt (TUM: timestamp tx ty tz qx qy qz qw)
+# → trajectory.txt (frame-indexed: frame tx ty tz qx qy qz qw)
+raw_poses = []
+with open(TRAJ_IN) as f:
+    for line in f:
+        parts = line.strip().split()
+        if len(parts) < 8: continue
+        fi = int(round(float(parts[0]) * FPS))
+        raw_poses.append((fi, *[float(x) for x in parts[1:]]))
+
+with open(OUT_DIR / "trajectory.txt", "w") as f:
+    f.write("# frame tx ty tz qx qy qz qw\n")
+    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
+        f.write(f"{fi} {tx:.9f} {ty:.9f} {tz:.9f} {qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
+
+with open(OUT_DIR / "est_tum.txt", "w") as f:
+    f.write("# timestamp tx ty tz qx qy qz qw\n")
+    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
+        f.write(f"{fi/FPS:.6f} {tx:.9f} {ty:.9f} {tz:.9f} {qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
+
+with open(OUT_DIR / "gt_tum.txt", "w") as f:
+    f.write("# timestamp tx ty tz qx qy qz qw\n")
+    for pf in sorted(SEQ_DIR.glob("frame-??????.pose.txt")):
+        fi = int(pf.stem.split("-")[1].split(".")[0])
+        M = np.loadtxt(pf); t = M[:3,3]; q = Rotation.from_matrix(M[:3,:3]).as_quat()
+        f.write(f"{fi/FPS:.6f} {t[0]:.9f} {t[1]:.9f} {t[2]:.9f} {q[0]:.9f} {q[1]:.9f} {q[2]:.9f} {q[3]:.9f}\n")
+
+with open(MAP_DB, "rb") as f:
+    db = msgpack.unpack(f, raw=False)
+
+pts = [lm["pos_w"] for lm in db["landmarks"].values()]
+with open(OUT_DIR / "trajectory_points.ply", "w") as f:
+    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(pts)}\n"
+            "property float x\nproperty float y\nproperty float z\nend_header\n")
+    for p in pts: f.write(f"{p[0]:.7f} {p[1]:.7f} {p[2]:.7f}\n")
+
+lines_raw = [lm["pos_w"] for lm in db["landmarks_line"].values()]
+verts, edges = [], []
+for seg in lines_raw:
+    i = len(verts); verts += [seg[:3], seg[3:6]]; edges.append((i, i+1))
+with open(OUT_DIR / "trajectory_lines.ply", "w") as f:
+    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(verts)}\n"
+            "property float x\nproperty float y\nproperty float z\n"
+            f"element edge {len(edges)}\nproperty int vertex1\nproperty int vertex2\nend_header\n")
+    for v in verts: f.write(f"{v[0]:.7f} {v[1]:.7f} {v[2]:.7f}\n")
+    for e in edges: f.write(f"{e[0]} {e[1]}\n")
+EOF
+```
+
+### Outputs (pl_slam_results_rgbonly/)
+
+```
+pl_slam_results_rgbonly/
+├── trajectory.txt          per-frame poses (frame-indexed, same format as RGBD)
+├── trajectory_points.ply   3308 map point landmarks
+├── trajectory_lines.ply    108  3D line landmarks
+├── est_tum.txt             estimated trajectory (TUM format, for evo)
+├── gt_tum.txt              ground truth trajectory (TUM format)
+├── ape_results_se3.zip     evo APE metrics — SE3 alignment
+├── ape_results_sim3.zip    evo APE metrics — Sim3 alignment (scale-corrected)
+├── stats.txt               run summary
+└── run_log.txt             SLAM console output
+```
+
+### Results (chess seq-01, 1000 frames)
+
+| Metric | Value |
+|--------|-------|
+| Frames tracked | 967 / 1000 |
+| Keyframes | 63 |
+| Map points | 3308 |
+| Map line landmarks | 108 |
+| APE RMSE (SE3) | 0.739 m |
+| APE RMSE (Sim3, scale-corrected) | 0.733 m |
+
+---
+
+## PL-SLAM RGBD pipeline
+
+`run_plslam_chess.py` drives the full PL-SLAM stereo workflow using depth-derived synthetic stereo.
 
 ### Usage
 
 ```bash
-# RGBD (metric scale, recommended)
+# RGBD (metric scale)
 python run_plslam_chess.py --mode rgbd --seq seq-01
-
-# RGB-only (arbitrary scale)
-python run_plslam_chess.py --mode rgb --seq seq-01
 
 # Process only the first 300 frames
 python run_plslam_chess.py --mode rgbd --seq seq-01 --frames 300
@@ -100,18 +311,18 @@ python run_plslam_chess.py --mode rgbd --seq seq-01 --no-viz
 
 ### What it does
 
-1. **Prepare** — creates `image_l/` (symlinks to `frame-*.color.png`) and `image_r/` or `image_r_rgb/` (stereo synthesis). Writes `dataset_params.yaml` with the correct baseline. Skips if already done.
-2. **Run PL-SLAM** — calls `Thirdparty/pl-slam/build/plslam_dataset_no_mrpt`, streams output live, saves log.
-3. **TUM conversion** — parses `trajectory.txt` → `est_tum.txt`; loads `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` with SE3 alignment. RGB-only also runs Sim3 alignment (scale correction).
-4. **Visualise** — opens an Open3D window with the 3-D line cloud (cyan), map points (yellow), and camera trajectory (red).
+1. **Prepare** — creates `image_l/` (symlinks to `frame-*.color.png`) and `image_r/` (depth-derived right images via `create_stereo_from_rgbd`). Writes `dataset_params.yaml` with `cam_bl = 0.1 m`.
+2. **Run PL-SLAM** — calls `Thirdparty/pl-slam/build/plslam_dataset_no_mrpt`, streams output, saves log.
+3. **TUM conversion** — parses `trajectory.txt` → `est_tum.txt`; loads `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` (SE3).
+4. **Visualise** — Open3D window: 3D line cloud (cyan), map points (yellow), camera trajectory (red).
 
-### Outputs
+### Outputs (pl_slam_results/)
 
 ```
-pl_slam_results/          (RGBD)   or   pl_slam_results_rgbonly/   (RGB)
+pl_slam_results/
 ├── trajectory.txt         raw per-frame poses (PL-SLAM internal format)
-├── trajectory_points.ply  map point cloud
-├── trajectory_lines.ply   3-D line segments
+├── trajectory_points.ply  map point cloud  (9838 points)
+├── trajectory_lines.ply   3D line segments (1493 segments)
 ├── est_tum.txt            estimated trajectory (TUM format)
 ├── gt_tum.txt             ground truth trajectory (TUM format)
 ├── ape_plot_se3.pdf       evo APE plot — SE3 alignment
@@ -130,113 +341,100 @@ fx = fy = 585.0   cx = 320.0   cy = 240.0   (Kinect v1 RGB)
 
 ## ORB-SLAM3 pipeline
 
-`run_orbslam_chess.py` runs ORB-SLAM3 in RGB-D mode and reconstructs a dense coloured point cloud from the resulting poses and the original depth frames.
+`run_orbslam_chess.py` runs ORB-SLAM3 in RGB-D mode and reconstructs a dense coloured point cloud.
 
 ### Usage
 
 ```bash
-# Full run — all 1000 frames
 python run_orbslam_chess.py --seq seq-01
-
-# Quick test
-python run_orbslam_chess.py --seq seq-01 --frames 300
-
-# Skip evo
-python run_orbslam_chess.py --seq seq-01 --no-eval
-
-# Also produce an evo_traj comparison plot against PL-SLAM
-# (run run_plslam_chess.py --mode rgbd first)
-python run_orbslam_chess.py --seq seq-01 --compare-plslam
-
-# Headless (no Open3D)
-python run_orbslam_chess.py --seq seq-01 --no-viz
-
-# Force-rebuild the cached point cloud
-python run_orbslam_chess.py --seq seq-01 --regen-cloud
+python run_orbslam_chess.py --seq seq-01 --frames 300 --no-eval
+python run_orbslam_chess.py --seq seq-01 --compare-plslam  # overlay PL-SLAM trajectory
+python run_orbslam_chess.py --seq seq-01 --no-viz          # headless
+python run_orbslam_chess.py --seq seq-01 --regen-cloud     # force rebuild point cloud
 ```
 
 ### What it does
 
-1. **Prepare** — runs `prepare.py` to create `seq-01/orbslam3/` with `rgb/`, `depth/`, and `associations.txt` (TUM RGB-D format). Skips if already present.
-2. **Run ORB-SLAM3** — calls `~/ORB_SLAM3/Examples/RGB-D/rgbd_tum`. Automatically wraps with `xvfb-run` when `$DISPLAY` is not set (headless server). Working directory is set to the output folder so `CameraTrajectory.txt` lands there.
-3. **TUM files** — copies `CameraTrajectory.txt` → `est_tum.txt`; loads `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` (SE3). With `--compare-plslam`, also runs `evo_traj` to overlay both trajectories on one plot.
-4. **Point cloud reconstruction** — back-projects every 5th frame's depth pixels into world coordinates using the estimated poses, colours them from the RGB frame, then voxel-downsamples at 2 cm. Cached as `map_pointcloud.ply`.
-5. **Visualise** — coloured map cloud + red ORB-SLAM3 trajectory (+ optional blue PL-SLAM overlay).
+1. **Prepare** — runs `prepare.py` to create `seq-01/orbslam3/` with `rgb/`, `depth/`, and `associations.txt` (TUM RGB-D format).
+2. **Run ORB-SLAM3** — calls `~/ORB_SLAM3/Examples/RGB-D/rgbd_tum`. Auto-wraps with `xvfb-run` when headless.
+3. **TUM files** — `CameraTrajectory.txt` → `est_tum.txt`; `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` (SE3).
+4. **Point cloud** — back-projects every 5th depth frame into world space, voxel-downsamples at 2 cm. Cached as `map_pointcloud.ply`.
+5. **Visualise** — coloured map cloud + red trajectory.
 
-### Outputs
+### Outputs (orbslam3_results/chess/)
 
 ```
 orbslam3_results/chess/
-├── CameraTrajectory.txt     per-frame poses (TUM format, from ORB-SLAM3)
+├── CameraTrajectory.txt     per-frame poses (TUM format)
 ├── KeyFrameTrajectory.txt   keyframe-only poses
 ├── est_tum.txt              copy of CameraTrajectory.txt
 ├── gt_tum.txt               ground truth (TUM format)
 ├── map_pointcloud.ply       dense coloured point cloud (cached)
 ├── ape_plot_se3.pdf         evo APE plot
 ├── ape_results_se3.zip      evo APE metrics
-├── traj_comparison.pdf      evo_traj ORB-SLAM3 vs PL-SLAM (--compare-plslam)
+├── traj_comparison.pdf      evo_traj overlay (--compare-plslam only)
 └── run_log.txt              full console output
-```
-
-### Camera config (`7scenes_chess_rgbd.yaml`)
-
-```
-Camera1.fx/fy = 585.0   cx = 320.0   cy = 240.0   (Kinect v1 RGB)
-RGBD.DepthMapFactor = 1000.0          (depth PNGs are uint16 millimetres)
-Stereo.ThDepth = 40.0                 (close/far threshold ≈ 3 m)
 ```
 
 ---
 
-## Visualisation
+## Monocular GlueStick pipeline (mono_pl_slam.py)
 
-`visualize_results.py` loads results from any completed pipeline and shows everything in a single Open3D window.
+An alternative RGB-only line SLAM that uses GlueStick (SuperPoint keypoints + LSD-style line detector) with Essential-matrix pose estimation and DLT line triangulation. Requires the `gluestick_env` conda environment.
 
-### What is displayed
-
-| Colour | Geometry |
-|--------|----------|
-| Green line + dots | Ground truth trajectory |
-| Red line + dots | Estimated trajectory (SE3-aligned to GT) |
-| White dots | Map point cloud |
-| Cyan lines | 3-D line segments (PL-SLAM only) |
-| Orange line | ORB-SLAM3 overlay (`--overlay-orbslam3`) |
-| Axis frame | World origin |
-
-### Usage
+See [MONO_PL_SLAM.md](MONO_PL_SLAM.md) for full documentation.
 
 ```bash
-# Default — PL-SLAM RGBD (results already on disk)
-python visualize_results.py
-
-# PL-SLAM RGB-only
-python visualize_results.py --source plslam-rgb
-
-# ORB-SLAM3
-python visualize_results.py --source orbslam3
-
-# Colour each trajectory segment by APE error (plasma colourmap)
-python visualize_results.py --color-by-error
-
-# PL-SLAM map + both trajectories overlaid
-python visualize_results.py --source plslam-rgbd --overlay-orbslam3
-
-# Different sequence
-python visualize_results.py --seq seq-03
+conda activate gluestick_env
+python mono_pl_slam.py
 ```
 
-### SE3 alignment
+Compared to Structure-PLP-SLAM, this system triangulates lines from consecutive frame pairs only (small baseline), which gives noisier 3D line positions. Structure-PLP-SLAM's keyframe-based BA produces more stable line landmarks and is preferred as the monocular baseline for cross-modal registration.
 
-The script computes the rigid body transform (no scale) that maps the estimated trajectory onto the ground truth using the closed-form SVD / Procrustes method:
+---
 
+## Cross-modal scale recovery (rgbd_odom_ransac.py)
+
+The core research component. Given per-frame line maps from two modalities (e.g. monocular RGB and RGBD), it estimates the relative rotation, translation, and **scale** between them using a Plücker line representation and RANSAC.
+
+```bash
+python rgbd_odom_ransac.py
 ```
-H = (P_est - μ_est)ᵀ (P_gt - μ_gt)
-U, S, Vᵀ = SVD(H)
-R = Vᵀᵀ diag(1,1,det(VᵀᵀUᵀ)) Uᵀ
-t = μ_gt − R μ_est
+
+Lines are represented as Plücker coordinates `(m, d)` where `m = p × d` is the moment vector and `d` is the unit direction. The rotation is estimated first (scale-invariant), then translation and scale are solved via convex optimisation on the inlier set.
+
+---
+
+## Scale ambiguity summary
+
+| System | Mode | Scale | Line landmarks |
+|--------|------|-------|----------------|
+| PL-SLAM | RGBD (synthetic stereo from depth) | **Metric** (0.1 m baseline) | 1493 |
+| Structure-PLP-SLAM | Monocular RGB | **Arbitrary** | 108 |
+| mono_pl_slam.py | Monocular RGB (GlueStick) | **Arbitrary** | per-frame only |
+| ORB-SLAM3 | RGBD | **Metric** | — (points only) |
+
+The fake-stereo `rgb` mode of PL-SLAM (constant disparity shift) is **not a valid monocular baseline**. It produces a geometrically degenerate map (flat-world assumption), not merely a scale-ambiguous one. Structure-PLP-SLAM monocular is the correct RGB-only baseline.
+
+For evo evaluation of scale-ambiguous trajectories always use `--correct_scale` (Sim3 alignment):
+
+```bash
+# Metric RGBD — SE3 alignment
+evo_ape tum pl_slam_results/gt_tum.txt pl_slam_results/est_tum.txt --align
+
+# Monocular RGB — Sim3 alignment (scale-corrected)
+evo_ape tum pl_slam_results_rgbonly/gt_tum.txt \
+            pl_slam_results_rgbonly/est_tum.txt \
+            --align --correct_scale
 ```
 
-The same transform is then applied to the map point cloud and line segments so all geometry is displayed in the ground-truth coordinate frame. APE RMSE, max, and median are printed to the terminal.
+---
+
+## Building Structure-PLP-SLAM
+
+See the [Running on chess seq-01](#running-on-chess-seq-01) section above for the full build procedure.
+
+The binary must be run from its own directory (`~/Structure-PLP-SLAM`) because it looks for `./src/PLPSLAM/planar_mapping_parameters.yaml` relative to the working directory.
 
 ---
 
@@ -248,60 +446,35 @@ If `~/ORB_SLAM3` does not exist yet, `build_and_run_orbslam3.sh` clones and buil
 bash build_and_run_orbslam3.sh
 ```
 
-The script takes 15–30 minutes on first run. Once built, only `run_orbslam_chess.py` is needed for subsequent runs.
-
----
-
-## Trajectory evaluation with evo
-
-All pipeline scripts call `evo_ape` automatically. You can also run it manually:
-
-```bash
-# APE with SE3 alignment (rigid body — correct for metric RGBD)
-evo_ape tum pl_slam_results/gt_tum.txt pl_slam_results/est_tum.txt --align
-
-# APE with Sim3 alignment (also corrects scale — use for RGB-only)
-evo_ape tum pl_slam_results_rgbonly/gt_tum.txt \
-            pl_slam_results_rgbonly/est_tum.txt \
-            --align --correct_scale
-
-# Overlay multiple trajectories on one plot
-evo_traj tum pl_slam_results/est_tum.txt \
-              orbslam3_results/chess/est_tum.txt \
-         --ref pl_slam_results/gt_tum.txt --align --plot_mode xyz
-```
-
----
-
-## Scale ambiguity note
-
-PL-SLAM is a stereo system — metric scale comes from the baseline.
-
-| Mode | Baseline | Metric? |
-|------|----------|---------|
-| PL-SLAM RGBD | 0.1 m (depth-derived) | Yes |
-| PL-SLAM RGB-only | 20 px / 525 px⁻¹ ≈ 0.038 m (arbitrary) | No |
-| ORB-SLAM3 RGBD | depth map (DepthMapFactor = 1000) | Yes |
-
-RGB-only mode illustrates the canonical monocular scale ambiguity problem: the trajectory shape may be correct but at an arbitrary absolute scale, which is why `evo_ape --correct_scale` (Sim3 alignment) is also run for that case.
+Takes 15–30 minutes on first run.
 
 ---
 
 ## Quick-start cheatsheet
 
 ```bash
-# 1. Run PL-SLAM RGBD and visualise
+# 1. Run PL-SLAM RGBD (metric, line map)
 python run_plslam_chess.py --mode rgbd --seq seq-01
 
-# 2. Run ORB-SLAM3 RGBD and visualise
+# 2. Run Structure-PLP-SLAM monocular (scale-ambiguous, line map)
+cd ~/Structure-PLP-SLAM
+xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
+  -v ./orb_vocab/orb_vocab.dbow2 \
+  -d /tmp/chess_plp \
+  -c /tmp/chess_plp/kinect_v1_mono.yaml \
+  --no-sleep --auto-term --eval-log \
+  -p /tmp/chess_plp_map.db
+# then run the conversion script (Step 3 above) to populate pl_slam_results_rgbonly/
+
+# 3. Run ORB-SLAM3 RGBD
 python run_orbslam_chess.py --seq seq-01
 
-# 3. Open the combined viewer (GT vs estimated, map cloud)
+# 4. Open the combined viewer
 python visualize_results.py
 
-# 4. Compare PL-SLAM and ORB-SLAM3 side by side
-python visualize_results.py --source plslam-rgbd --overlay-orbslam3
+# 5. Compare RGB-only vs RGBD trajectory
+python visualize_results.py --source plslam-rgb
 
-# 5. Colour trajectory by drift error
-python visualize_results.py --color-by-error
+# 6. Run cross-modal scale recovery
+python rgbd_odom_ransac.py
 ```
