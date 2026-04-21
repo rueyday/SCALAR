@@ -4,6 +4,8 @@ Thirdparty/*/lib/
 Thirdparty/*/3rdparty/*/build/
 Thirdparty/pl-slam/vocabulary/mapir_*.yml
 Thirdparty/pl-slam/vocabulary/voc.tar.gz
+external_pl_slam/
+*results*/
 
 ### General ###
 .DS_Store

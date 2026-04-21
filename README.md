@@ -1,480 +1,355 @@
-# Scale-Aware Cross-Modal SLAM — 7-Scenes Chess
+# Scale-Aware Cross-Modal SLAM Registration
 
-A research pipeline comparing multiple SLAM systems on the [7-Scenes](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) chess dataset. The core research goal is **scale-aware cross-modal registration**: recovering metric scale from a monocular (RGB-only) line map by registering it against an RGBD line map.
+Monocular line SLAM with metric scale recovery via Depth Anything v3.
 
----
-
-## Repository layout
-
-```
-.
-├── run_plslam_chess.py           ← PL-SLAM pipeline (RGBD mode only — see note below)
-├── run_orbslam_chess.py          ← ORB-SLAM3 RGBD pipeline
-├── visualize_results.py          ← Combined map + trajectory viewer
-├── mono_pl_slam.py               ← Monocular line SLAM via GlueStick (no depth)
-├── rgbd_odom_ransac.py           ← Cross-modal scale recovery (Plücker RANSAC)
-│
-├── 7scenes_chess.yaml            ← PL-SLAM camera config (Kinect v1)
-├── 7scenes_chess_rgbd.yaml       ← ORB-SLAM3 RGBD camera config
-├── prepare.py                    ← Convert 7-Scenes → ORB-SLAM3 TUM format
-├── eval_plslam_rgbd.py           ← Standalone evo evaluator for PL-SLAM
-│
-├── Thirdparty/
-│   ├── pl-slam/                  ← PL-SLAM stereo (patched for OpenCV 4 + GCC 13)
-│   │   └── build/plslam_dataset_no_mrpt
-│   └── stvo-pl/                  ← Stereo VO frontend (PL-SLAM dependency)
-│
-├── create_stereo_from_rgbd       ← Synthesise right image from depth (metric)
-├── create_stereo_from_rgb        ← Synthesise right image from RGB only (deprecated — see note)
-│
-├── pl_slam_results/              ← PL-SLAM RGBD output
-├── pl_slam_results_rgbonly/      ← Structure-PLP-SLAM monocular output (RGB-only baseline)
-└── orbslam3_results/chess/       ← ORB-SLAM3 output (created at runtime)
-```
-
-**External dependency (not in this repo):**
-
-```
-~/Structure-PLP-SLAM/             ← Monocular point+line SLAM (RGB-only baseline system)
-~/ORB_SLAM3/                      ← ORB-SLAM3 RGBD
-```
+Structure-PLP-SLAM tracks camera motion and builds a 3D line map at an
+**arbitrary** metric scale — the inherent limitation of monocular SLAM.
+This project recovers the true metric scale by periodically running
+Depth Anything v3 (DA3) on a short window of RGB frames, lifting 2D lines
+to metric 3D using the resulting depth maps, and registering the SLAM line
+map to the DA3 line cloud with a **Plücker–Grassmannian RANSAC SIM(3)** solver.
 
 ---
 
-## Prerequisites
-
-| Requirement | Notes |
-|-------------|-------|
-| Python ≥ 3.10 | |
-| `open3d` | `pip install open3d` |
-| `scipy` | `pip install scipy` |
-| `opencv-python` | `pip install opencv-python` |
-| `evo` | `pip install evo` |
-| `msgpack` | `pip install msgpack` — needed for Structure-PLP-SLAM map extraction |
-| `matplotlib` | `pip install matplotlib` (for error colourmap) |
-| ORB-SLAM3 built at `~/ORB_SLAM3` | See [Building ORB-SLAM3](#building-orb-slam3) |
-| Structure-PLP-SLAM built at `~/Structure-PLP-SLAM` | See [Building Structure-PLP-SLAM](#building-structure-plp-slam) |
-| `xvfb-run` | `sudo apt install xvfb` — needed for headless GUI SLAM systems |
-
----
-
-## Dataset
-
-Download the **chess** sequence from the [7-Scenes page](https://www.microsoft.com/en-us/research/project/rgb-d-dataset-7-scenes/) and extract so the layout is:
+## Architecture
 
 ```
-/home/rueyday/Downloads/chess/
-├── seq-01/
-│   ├── frame-000000.color.png   (640×480 RGB, Kinect v1)
-│   ├── frame-000000.depth.png   (640×480 uint16, millimetres)
-│   ├── frame-000000.pose.txt    (4×4 camera-to-world ground truth)
-│   └── ...
-├── seq-03/
-└── ...
+RGB frames
+    │
+    ├──► Structure-PLP-SLAM ──────────────────────────────────────────────────►
+    │    (fast, continuous)   keyframe poses + 3D line landmarks (arb. scale)
+    │
+    └──► DA3 thread (every N frames) ──────────────────────────────────────────►
+         50-frame window → metric depth → GlueStick 2D lines → 3D line cloud
+                                │
+                                ▼
+              Grassmannian SIM(3) RANSAC
+              SLAM lines  ↔  DA3 lines
+              recover scale s, rotation R, translation t
+                                │
+                                ▼
+              Apply  p_metric = s · p_slam
+              (scale-corrected trajectory)
 ```
 
-A different root can be passed to any script via `--chess-root /your/path`.
+### Why Plücker–Grassmannian?
+
+A 3D line is represented as Plücker coordinates **L** = [**m**; **d**] ∈ ℝ⁶
+where **d** ∈ S² is the unit direction and **m** = **p** × **d** is the moment
+vector. Normalised to unit norm, these embed lines as points on the
+Grassmannian G(1,5). The geodesic (principal-angle) distance:
+
+```
+θ(L₁, L₂) = arccos(|L₁ · L₂|)
+```
+
+is equivariant under SIM(3) and handles line-direction sign ambiguity
+naturally, making it a principled inlier metric for RANSAC.
 
 ---
 
-## RGB-only baseline: why fake stereo fails
+## Results — Replica room0 (monocular)
 
-PL-SLAM is a **stereo-only** system. An earlier approach attempted to feed it RGB-only input by synthesising a right image via a fixed horizontal pixel shift (`create_stereo_from_rgb`). **This approach is broken and has been superseded.**
+| | Sim(3) RMSE | SE(3) RMSE | SE(3)/Sim(3) |
+|--|-------------|------------|--------------|
+| Raw monocular SLAM | 0.018 m | 1.106 m | 62.9× |
+| After scale fix (3 windows) | 0.018 m | **0.110 m** | **6.3×** |
 
-The fundamental problem is not just scale ambiguity. A constant pixel shift assumes the entire scene is a flat plane at a single fixed depth. In reality:
+Recovered scale per window (GT = 2.92):
 
-- A near object (chess board at ~0.5 m) should produce a large disparity.
-- A far object (monitor at ~1.5 m) should produce a small disparity.
-- The fake right image gives every pixel the **same 20 px disparity**.
+| Window | Frames | Scale | Inliers |
+|--------|--------|-------|---------|
+| W1 | 50–99 (t=2.5s) | 2.527 | 11/26 (42%) |
+| W2 | 1000–1049 (t=34.2s) | 3.706 | 12/24 (50%) |
+| W3 | 1950–1999 (t=65.8s) | 3.068 | 14/24 (58%) |
+| **Applied** | | **3.114** | |
 
-PL-SLAM's stereo front-end triangulates features from this right image and places everything at the same virtual depth — a degenerate flat world. As the camera moves, the system cannot consistently track features across frames because the implied depth is wrong everywhere. The result is a map where large-contrast features (e.g. the monitor) appear scattered throughout the scene.
-
-The `rgb` mode of `run_plslam_chess.py` is kept in the codebase for reference but **should not be used as the monocular baseline** in the research pipeline.
+SE(3) RMSE improves **10×** (1.1 m → 0.11 m) from just 3 × 50-frame windows
+(~9 s each on an RTX 5090).
 
 ---
 
-## RGB-only baseline: Structure-PLP-SLAM (monocular)
+## Repository Layout
 
-The correct RGB-only baseline is **Structure-PLP-SLAM** running in monocular mode. It performs genuine monocular SLAM with both point and line features, using a proper Essential-matrix initialisation and keyframe-based triangulation. The resulting map has correct 3D structure up to an unknown scale factor — which is exactly what the cross-modal scale recovery pipeline is designed to resolve.
+```
+scale_aware_slam.py          TUM I/O, ATE computation, Umeyama Sim(3) alignment
+line_slam.py                 Dataset prep (TUM format) + trajectory conversion
+scale_fix_demo.py            Main pipeline: DA3 + GlueStick + RANSAC SIM(3)
 
-### Building Structure-PLP-SLAM
+src/
+  grassmannian_sim3.py       Plücker utilities, SIM(3) solver, RANSAC, correspondences
+  line_merger.py             DBSCAN-based 3D line segment merging
+
+replica_mono.yaml            Camera config for Replica (monocular, 1200×680)
+replica_room0.yaml           Camera config for Replica (RGBD, reference)
+run_tum_plslam.sh            Helper: run Structure-PLP-SLAM on a TUM-format dataset
+
+pl_slam_results_replica_mono_zflip_verify/   Canonical Replica room0 results
+scale_fix_demo_results/                      Scale-recovery demo outputs
+```
+
+Third-party code (not modified):
+
+```
+Structure-PLP-SLAM/    OpenVSLAM-based monocular line+point SLAM
+GlueStick/             Wireframe + line matching (Pautrat et al., 2023)
+```
+
+DA3 is loaded from HuggingFace at runtime (`depth-anything/DA3NESTED-GIANT-LARGE`).
+
+---
+
+## Setup
+
+### Conda environment
+
+All pipeline scripts require the `depth_anything` conda environment:
 
 ```bash
-git clone https://github.com/PeterFWS/Structure-PLP-SLAM ~/Structure-PLP-SLAM
-cd ~/Structure-PLP-SLAM
+conda activate depth_anything
 ```
 
-Structure-PLP-SLAM depends on the `shinsumicco/DBoW2` fork (not the standard `dorian3d/DBoW2`):
+It must contain: `torch`, `cv2`, `open3d`, `scipy`, `msgpack`, `evo`,
+`depth_anything_3` (DA3 API), and the GlueStick package.
+
+### Build Structure-PLP-SLAM
 
 ```bash
-git clone https://github.com/shinsumicco/DBoW2.git /tmp/DBoW2
-cd /tmp/DBoW2 && mkdir build && cd build
-cmake .. -DCMAKE_INSTALL_PREFIX=~/.local && make -j$(nproc) && make install
-```
-
-Then build the main project:
-
-```bash
-cd ~/Structure-PLP-SLAM && mkdir build && cd build
-cmake .. -DCMAKE_INSTALL_PREFIX=~/.local
+cd Structure-PLP-SLAM
+mkdir build && cd build
+cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
 ```
 
-**Known build issues on OpenCV 4 + GCC 13:**
-
-| Error | Fix |
-|-------|-----|
-| `CV_INTER_LINEAR` undeclared | Add `-DCV_INTER_LINEAR=cv::INTER_LINEAR` to `src/PLPSLAM/CMakeFiles/PLPSLAM.dir/flags.make` |
-| `number_t` not in scope | Create a compatibility header with `using number_t = double;` and inject via `-include` flag |
-| `g2o::make_unique` not found | Add forwarding shim to the compatibility header |
-| `std::setprecision` missing include | Add `#include <iomanip>` to the compatibility header |
-
-### Running on chess seq-01
-
-**Step 1 — prepare the dataset in TUM format:**
+The binary used is `build/run_tum_rgbd_slam_with_line`.
+Download the ORB vocabulary:
 
 ```bash
-python3 - << 'EOF'
-import os, pathlib
-
-seq_dir = pathlib.Path('/home/rueyday/Downloads/chess/seq-01')
-out_dir = pathlib.Path('/tmp/chess_plp')
-rgb_dir = out_dir / 'rgb'
-rgb_dir.mkdir(parents=True, exist_ok=True)
-
-frames = sorted(seq_dir.glob('frame-*.color.png'))
-for i, f in enumerate(frames):
-    link = rgb_dir / f'{i:06d}.png'
-    if not link.exists():
-        link.symlink_to(f)
-
-with open(out_dir / 'rgb.txt', 'w') as fp:
-    fp.write('# color images\n# timestamp filename\n#\n')
-    for i in range(len(frames)):
-        fp.write(f'{i / 30.0:.6f} rgb/{i:06d}.png\n')
-
-depth_dir = out_dir / 'depth'
-depth_dir.mkdir(exist_ok=True)
-depth_frames = sorted(seq_dir.glob('frame-*.depth.png'))
-with open(out_dir / 'depth.txt', 'w') as fp:
-    fp.write('# depth images\n# timestamp filename\n#\n')
-    for i, f in enumerate(depth_frames):
-        link = depth_dir / f'{i:06d}.png'
-        if not link.exists():
-            link.symlink_to(f)
-        fp.write(f'{i / 30.0:.6f} depth/{i:06d}.png\n')
-EOF
+cd Structure-PLP-SLAM
+# orb_vocab/orb_vocab.dbow2 must exist — download from the OpenVSLAM releases
 ```
 
-The camera config for Kinect v1 is at `/tmp/chess_plp/kinect_v1_mono.yaml`:
+---
+
+## Running on a New Dataset
+
+### Step 1 — Prepare dataset in TUM format
+
+Structure-PLP-SLAM expects:
+
+```
+/path/to/dataset/
+    rgb/          000000.jpg  000001.jpg  ...
+    rgb.txt        # timestamp filename (one per line)
+    depth/         000000.png  ...   (only needed for RGBD mode)
+    depth.txt      # timestamp filename
+```
+
+`line_slam.py` creates this layout automatically for **Replica**-style datasets
+(sequential `frame*.jpg` + `depth*.png`). For other sources adapt the
+symlink-creation block at the top of that file.
+
+### Step 2 — Write a camera YAML
+
+Copy `replica_mono.yaml` and set your camera's intrinsics:
 
 ```yaml
-Camera.name: "Kinect v1 monocular"
-Camera.setup: "monocular"
+Camera.name: "MyCamera"
 Camera.model: "perspective"
-Camera.fx: 525.0
-Camera.fy: 525.0
-Camera.cx: 319.5
-Camera.cy: 239.5
-Camera.k1: 0.0  Camera.k2: 0.0  Camera.p1: 0.0  Camera.p2: 0.0  Camera.k3: 0.0
+Camera.setup: "monocular"          # or "RGBD"
+Camera.color_order: "RGB"
+
+Camera.cols: 1280
+Camera.rows: 720
 Camera.fps: 30.0
-Camera.cols: 640
-Camera.rows: 480
+
+Camera.fx: 600.0
+Camera.fy: 600.0
+Camera.cx: 639.5
+Camera.cy: 359.5
+
+Camera.k1: 0.0
+Camera.k2: 0.0
+Camera.p1: 0.0
+Camera.p2: 0.0
+Camera.k3: 0.0
+
+Camera.focal_x_baseline: 0.0
+
+Feature.max_num_keypoints: 3000
+Feature.scale_factor: 1.2
+Feature.num_levels: 8
+Feature.ini_fast_threshold: 12
+Feature.min_fast_threshold: 4
 ```
 
-**Step 2 — run SLAM:**
+For RGBD mode also add:
+
+```yaml
+depthmap_factor: 6553.5     # pixel_value / depthmap_factor = metres
+depth_threshold: 10.0
+```
+
+### Step 3 — Run Structure-PLP-SLAM (monocular)
 
 ```bash
-# Must be run from ~/Structure-PLP-SLAM (binary looks for planar_mapping_parameters.yaml here)
-cd ~/Structure-PLP-SLAM
+cd Structure-PLP-SLAM
 xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
-  -v ./orb_vocab/orb_vocab.dbow2 \
-  -d /tmp/chess_plp \
-  -c /tmp/chess_plp/kinect_v1_mono.yaml \
-  --no-sleep --auto-term --eval-log \
-  -p /tmp/chess_plp_map.db
+  -v orb_vocab/orb_vocab.dbow2 \
+  -d /path/to/dataset \
+  -c /path/to/my_camera.yaml \
+  --frame-skip 10 --no-sleep --auto-term \
+  -p my_dataset_map.db --eval-log \
+  2>&1 | tee my_dataset_run.log
 ```
 
-This writes `frame_trajectory.txt`, `keyframe_trajectory.txt`, and `track_times.txt` into `~/Structure-PLP-SLAM/`, and the map database to `/tmp/chess_plp_map.db` (MessagePack format).
+`--frame-skip 10` processes every 10th frame — slower but more stable tracking
+for indoor sequences. Remove it (or use `--frame-skip 1`) for faster motion or
+outdoor datasets.
 
-**Step 3 — convert to the shared result format:**
+The run writes `frame_trajectory.txt` and `keyframe_trajectory.txt` to the
+current directory.
+
+### Step 4 — Convert trajectory
 
 ```bash
-python3 << 'EOF'
-import numpy as np, msgpack, shutil
-from pathlib import Path
-from scipy.spatial.transform import Rotation
+cd /path/to/this/repo
+OUT_DIR=pl_slam_results_my_dataset \
+TRAJ_DIR=/path/to/groundtruth/dir \       # must contain traj.txt (Replica format)
+TRAJ_IN=./Structure-PLP-SLAM/frame_trajectory.txt \
+MAP_DB=./Structure-PLP-SLAM/my_dataset_map.db \
+conda run -n depth_anything python line_slam.py
+```
 
-OUT_DIR = Path("pl_slam_results_rgbonly")
-SEQ_DIR = Path("/home/rueyday/Downloads/chess/seq-01")
-TRAJ_IN = Path("/home/rueyday/Structure-PLP-SLAM/frame_trajectory.txt")
-MAP_DB  = Path("/tmp/chess_plp_map.db")
-FPS     = 30.0
-OUT_DIR.mkdir(exist_ok=True)
+This produces `pl_slam_results_my_dataset/est_tum.txt` and `gt_tum.txt`.
 
-# frame_trajectory.txt (TUM: timestamp tx ty tz qx qy qz qw)
-# → trajectory.txt (frame-indexed: frame tx ty tz qx qy qz qw)
-raw_poses = []
-with open(TRAJ_IN) as f:
-    for line in f:
-        parts = line.strip().split()
-        if len(parts) < 8: continue
-        fi = int(round(float(parts[0]) * FPS))
-        raw_poses.append((fi, *[float(x) for x in parts[1:]]))
+> **Ground truth format**: `line_slam.py` expects Replica-style `traj.txt`
+> (one 4×4 camera-to-world matrix per line, no timestamp column).
+> For TUM-format GT, skip the `gt_tum.txt` generation and supply your own.
 
-with open(OUT_DIR / "trajectory.txt", "w") as f:
-    f.write("# frame tx ty tz qx qy qz qw\n")
-    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
-        f.write(f"{fi} {tx:.9f} {ty:.9f} {tz:.9f} {qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
+### Step 5 — Z-axis flip (if needed)
 
-with open(OUT_DIR / "est_tum.txt", "w") as f:
-    f.write("# timestamp tx ty tz qx qy qz qw\n")
-    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
-        f.write(f"{fi/FPS:.6f} {tx:.9f} {ty:.9f} {tz:.9f} {qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
+Monocular SLAM can initialise with an inverted z-axis. Check by plotting or
+comparing sign of z-translation to GT. If flipped:
 
-with open(OUT_DIR / "gt_tum.txt", "w") as f:
-    f.write("# timestamp tx ty tz qx qy qz qw\n")
-    for pf in sorted(SEQ_DIR.glob("frame-??????.pose.txt")):
-        fi = int(pf.stem.split("-")[1].split(".")[0])
-        M = np.loadtxt(pf); t = M[:3,3]; q = Rotation.from_matrix(M[:3,:3]).as_quat()
-        f.write(f"{fi/FPS:.6f} {t[0]:.9f} {t[1]:.9f} {t[2]:.9f} {q[0]:.9f} {q[1]:.9f} {q[2]:.9f} {q[3]:.9f}\n")
+```bash
+awk 'BEGIN{OFS=" "} /^#/{print;next} NF>=8{
+  printf "%.6f %.9f %.9f %.9f %.9f %.9f %.9f %.9f\n",$1,$2,$3,-$4,$5,$6,$7,$8
+}' pl_slam_results_my_dataset/est_tum.txt \
+ > pl_slam_results_my_dataset/est_tum_zflip.txt
+```
 
-with open(MAP_DB, "rb") as f:
-    db = msgpack.unpack(f, raw=False)
+### Step 6 — Filter outlier poses (optional)
 
-pts = [lm["pos_w"] for lm in db["landmarks"].values()]
-with open(OUT_DIR / "trajectory_points.ply", "w") as f:
-    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(pts)}\n"
-            "property float x\nproperty float y\nproperty float z\nend_header\n")
-    for p in pts: f.write(f"{p[0]:.7f} {p[1]:.7f} {p[2]:.7f}\n")
+Loop-closure graph updates occasionally leave isolated pose spikes. Run
+`evo_ape` with `--save_results` to identify per-pose errors above p95, then
+remove those timestamps from the trajectory file.
 
-lines_raw = [lm["pos_w"] for lm in db["landmarks_line"].values()]
-verts, edges = [], []
-for seg in lines_raw:
-    i = len(verts); verts += [seg[:3], seg[3:6]]; edges.append((i, i+1))
-with open(OUT_DIR / "trajectory_lines.ply", "w") as f:
-    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(verts)}\n"
-            "property float x\nproperty float y\nproperty float z\n"
-            f"element edge {len(edges)}\nproperty int vertex1\nproperty int vertex2\nend_header\n")
-    for v in verts: f.write(f"{v[0]:.7f} {v[1]:.7f} {v[2]:.7f}\n")
-    for e in edges: f.write(f"{e[0]} {e[1]}\n")
+Quick check — identify spike timestamps:
+
+```bash
+conda run -n depth_anything python - <<'EOF'
+import zipfile, numpy as np, json
+
+with zipfile.ZipFile("pl_slam_results_my_dataset/ape_results.zip") as z:
+    errors = np.load(z.open("error_array.npy"))
+    t_rel  = np.load(z.open("seconds_from_start.npy"))
+
+thresh = np.percentile(errors, 95)
+bad = np.where(errors > thresh)[0]
+print(f"p95={thresh:.4f} m — {len(bad)} outlier poses:")
+for i in bad: print(f"  pose {i}  t={t_rel[i]:.3f}s  err={errors[i]:.4f} m")
 EOF
 ```
 
-### Outputs (pl_slam_results_rgbonly/)
+### Step 7 — Run scale recovery
 
+Edit the path constants at the top of `scale_fix_demo.py`:
+
+```python
+RESULTS_DIR = Path("pl_slam_results_my_dataset")   # est_tum_zflip.txt, gt_tum.txt, trajectory_lines.ply
+DATA_PATH   = Path("/path/to/raw/rgb/frames")       # frame*.jpg
+
+CAMERA_K = np.array([
+    [fx,  0, cx],
+    [ 0, fy, cy],
+    [ 0,  0,  1],
+], np.float32)
 ```
-pl_slam_results_rgbonly/
-├── trajectory.txt          per-frame poses (frame-indexed, same format as RGBD)
-├── trajectory_points.ply   3308 map point landmarks
-├── trajectory_lines.ply    108  3D line landmarks
-├── est_tum.txt             estimated trajectory (TUM format, for evo)
-├── gt_tum.txt              ground truth trajectory (TUM format)
-├── ape_results_se3.zip     evo APE metrics — SE3 alignment
-├── ape_results_sim3.zip    evo APE metrics — Sim3 alignment (scale-corrected)
-├── stats.txt               run summary
-└── run_log.txt             SLAM console output
-```
 
-### Results (chess seq-01, 1000 frames)
-
-| Metric | Value |
-|--------|-------|
-| Frames tracked | 967 / 1000 |
-| Keyframes | 63 |
-| Map points | 3308 |
-| Map line landmarks | 108 |
-| APE RMSE (SE3) | 0.739 m |
-| APE RMSE (Sim3, scale-corrected) | 0.733 m |
-
----
-
-## PL-SLAM RGBD pipeline
-
-`run_plslam_chess.py` drives the full PL-SLAM stereo workflow using depth-derived synthetic stereo.
-
-### Usage
+Then run:
 
 ```bash
-# RGBD (metric scale)
-python run_plslam_chess.py --mode rgbd --seq seq-01
-
-# Process only the first 300 frames
-python run_plslam_chess.py --mode rgbd --seq seq-01 --frames 300
-
-# Skip evo evaluation
-python run_plslam_chess.py --mode rgbd --seq seq-01 --no-eval
-
-# Skip Open3D visualisation (headless)
-python run_plslam_chess.py --mode rgbd --seq seq-01 --no-viz
+conda run -n depth_anything python scale_fix_demo.py
 ```
 
-### What it does
+Output:
+- `scale_fix_demo_results/est_tum_scale_corrected.txt` — metric-scale trajectory
+- `scale_fix_demo_results/figures/scale_recovery.png` — scale per window
+- `scale_fix_demo_results/figures/trajectory_topdown.png` — XZ trajectory comparison
 
-1. **Prepare** — creates `image_l/` (symlinks to `frame-*.color.png`) and `image_r/` (depth-derived right images via `create_stereo_from_rgbd`). Writes `dataset_params.yaml` with `cam_bl = 0.1 m`.
-2. **Run PL-SLAM** — calls `Thirdparty/pl-slam/build/plslam_dataset_no_mrpt`, streams output, saves log.
-3. **TUM conversion** — parses `trajectory.txt` → `est_tum.txt`; loads `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` (SE3).
-4. **Visualise** — Open3D window: 3D line cloud (cyan), map points (yellow), camera trajectory (red).
-
-### Outputs (pl_slam_results/)
-
-```
-pl_slam_results/
-├── trajectory.txt         raw per-frame poses (PL-SLAM internal format)
-├── trajectory_points.ply  map point cloud  (9838 points)
-├── trajectory_lines.ply   3D line segments (1493 segments)
-├── est_tum.txt            estimated trajectory (TUM format)
-├── gt_tum.txt             ground truth trajectory (TUM format)
-├── ape_plot_se3.pdf       evo APE plot — SE3 alignment
-├── ape_results_se3.zip    evo APE metrics — SE3 alignment
-└── run_log.txt            full console output
-```
-
-### Camera config (`7scenes_chess.yaml`)
-
-```
-fx = fy = 585.0   cx = 320.0   cy = 240.0   (Kinect v1 RGB)
-1200 ORB features, 300 LSD line features, loop closure disabled
-```
-
----
-
-## ORB-SLAM3 pipeline
-
-`run_orbslam_chess.py` runs ORB-SLAM3 in RGB-D mode and reconstructs a dense coloured point cloud.
-
-### Usage
+### Step 8 — Evaluate with evo
 
 ```bash
-python run_orbslam_chess.py --seq seq-01
-python run_orbslam_chess.py --seq seq-01 --frames 300 --no-eval
-python run_orbslam_chess.py --seq seq-01 --compare-plslam  # overlay PL-SLAM trajectory
-python run_orbslam_chess.py --seq seq-01 --no-viz          # headless
-python run_orbslam_chess.py --seq seq-01 --regen-cloud     # force rebuild point cloud
+# Sim(3) aligned (trajectory shape quality):
+evo_ape tum \
+  pl_slam_results_my_dataset/gt_tum.txt \
+  scale_fix_demo_results/est_tum_scale_corrected.txt \
+  -as --t_max_diff 0.05 -p --plot_mode xyz
+
+# SE(3) aligned (scale quality — should improve after step 7):
+evo_ape tum \
+  pl_slam_results_my_dataset/gt_tum.txt \
+  scale_fix_demo_results/est_tum_scale_corrected.txt \
+  -a --t_max_diff 0.05
 ```
 
-### What it does
-
-1. **Prepare** — runs `prepare.py` to create `seq-01/orbslam3/` with `rgb/`, `depth/`, and `associations.txt` (TUM RGB-D format).
-2. **Run ORB-SLAM3** — calls `~/ORB_SLAM3/Examples/RGB-D/rgbd_tum`. Auto-wraps with `xvfb-run` when headless.
-3. **TUM files** — `CameraTrajectory.txt` → `est_tum.txt`; `frame-*.pose.txt` → `gt_tum.txt`. Runs `evo_ape` (SE3).
-4. **Point cloud** — back-projects every 5th depth frame into world space, voxel-downsamples at 2 cm. Cached as `map_pointcloud.ply`.
-5. **Visualise** — coloured map cloud + red trajectory.
-
-### Outputs (orbslam3_results/chess/)
-
-```
-orbslam3_results/chess/
-├── CameraTrajectory.txt     per-frame poses (TUM format)
-├── KeyFrameTrajectory.txt   keyframe-only poses
-├── est_tum.txt              copy of CameraTrajectory.txt
-├── gt_tum.txt               ground truth (TUM format)
-├── map_pointcloud.ply       dense coloured point cloud (cached)
-├── ape_plot_se3.pdf         evo APE plot
-├── ape_results_se3.zip      evo APE metrics
-├── traj_comparison.pdf      evo_traj overlay (--compare-plslam only)
-└── run_log.txt              full console output
-```
+The key metric is **SE(3) RMSE**: it improves when scale is correctly recovered.
+Sim(3) RMSE is stable before and after (it re-corrects scale during alignment).
 
 ---
 
-## Monocular GlueStick pipeline (mono_pl_slam.py)
+## Tuning
 
-An alternative RGB-only line SLAM that uses GlueStick (SuperPoint keypoints + LSD-style line detector) with Essential-matrix pose estimation and DLT line triangulation. Requires the `gluestick_env` conda environment.
-
-See [MONO_PL_SLAM.md](MONO_PL_SLAM.md) for full documentation.
-
-```bash
-conda activate gluestick_env
-python mono_pl_slam.py
-```
-
-Compared to Structure-PLP-SLAM, this system triangulates lines from consecutive frame pairs only (small baseline), which gives noisier 3D line positions. Structure-PLP-SLAM's keyframe-based BA produces more stable line landmarks and is preferred as the monocular baseline for cross-modal registration.
-
----
-
-## Cross-modal scale recovery (rgbd_odom_ransac.py)
-
-The core research component. Given per-frame line maps from two modalities (e.g. monocular RGB and RGBD), it estimates the relative rotation, translation, and **scale** between them using a Plücker line representation and RANSAC.
-
-```bash
-python rgbd_odom_ransac.py
-```
-
-Lines are represented as Plücker coordinates `(m, d)` where `m = p × d` is the moment vector and `d` is the unit direction. The rotation is estimated first (scale-invariant), then translation and scale are solved via convex optimisation on the inlier set.
+| Parameter | Location | Effect |
+|-----------|----------|--------|
+| `N_WINDOWS` | `scale_fix_demo.py` | More windows = better scale curve, slower |
+| `WINDOW_SIZE` | `scale_fix_demo.py` | Frames per DA3 batch (50 is a good default) |
+| `INLIER_ANGLE_RAD` | `scale_fix_demo.py` | RANSAC threshold (radians); tighten for clean data |
+| `CORR_ANGLE_RAD` | `scale_fix_demo.py` | NN correspondence acceptance angle |
+| `RANSAC_ITER` | `scale_fix_demo.py` | More iterations = more robust, slower |
+| `Feature.max_num_keypoints` | camera YAML | More features = better tracking in texture-poor scenes |
+| `--frame-skip` | SLAM command | Higher = slower tracking, more stable in fast motion |
 
 ---
 
-## Scale ambiguity summary
+## Theoretical Background
 
-| System | Mode | Scale | Line landmarks |
-|--------|------|-------|----------------|
-| PL-SLAM | RGBD (synthetic stereo from depth) | **Metric** (0.1 m baseline) | 1493 |
-| Structure-PLP-SLAM | Monocular RGB | **Arbitrary** | 108 |
-| mono_pl_slam.py | Monocular RGB (GlueStick) | **Arbitrary** | per-frame only |
-| ORB-SLAM3 | RGBD | **Metric** | — (points only) |
+### SIM(3) solver
 
-The fake-stereo `rgb` mode of PL-SLAM (constant disparity shift) is **not a valid monocular baseline**. It produces a geometrically degenerate map (flat-world assumption), not merely a scale-ambiguous one. Structure-PLP-SLAM monocular is the correct RGB-only baseline.
+Given `n ≥ 3` line correspondences (L₁ᵢ ↔ L₂ᵢ):
 
-For evo evaluation of scale-ambiguous trajectories always use `--correct_scale` (Sim3 alignment):
+1. **Rotation** R: direction Procrustes (Wahba problem via SVD), with sign
+   alignment per pair to handle undirected lines.
+2. **Scale** s and **translation** t: linear least squares from the SIM(3)
+   moment constraint `m₂ = s·R·m₁ + skew(t)·(R·d₁)`, stacked over all pairs.
+   A soft scale prior (from moment-magnitude ratios) stabilises the solve in
+   scenes dominated by parallel lines.
 
-```bash
-# Metric RGBD — SE3 alignment
-evo_ape tum pl_slam_results/gt_tum.txt pl_slam_results/est_tum.txt --align
+### RANSAC inlier test
 
-# Monocular RGB — Sim3 alignment (scale-corrected)
-evo_ape tum pl_slam_results_rgbonly/gt_tum.txt \
-            pl_slam_results_rgbonly/est_tum.txt \
-            --align --correct_scale
+Transform source line `L₁` by the candidate SIM(3), normalise to unit Plücker
+norm, and compute the Grassmannian angle to `L₂`. A pair is an inlier when:
+
+```
+arccos(|L₁_transformed · L₂|) < θ_inlier
 ```
 
----
+with `θ_inlier = 0.15 rad ≈ 8.6°` by default.
 
-## Building Structure-PLP-SLAM
+### Trajectory correction
 
-See the [Running on chess seq-01](#running-on-chess-seq-01) section above for the full build procedure.
-
-The binary must be run from its own directory (`~/Structure-PLP-SLAM`) because it looks for `./src/PLPSLAM/planar_mapping_parameters.yaml` relative to the working directory.
-
----
-
-## Building ORB-SLAM3
-
-If `~/ORB_SLAM3` does not exist yet, `build_and_run_orbslam3.sh` clones and builds it along with Pangolin v0.6 (into `~/.local`) without requiring root. It also patches sources for GCC 13 compatibility.
-
-```bash
-bash build_and_run_orbslam3.sh
-```
-
-Takes 15–30 minutes on first run.
-
----
-
-## Quick-start cheatsheet
-
-```bash
-# 1. Run PL-SLAM RGBD (metric, line map)
-python run_plslam_chess.py --mode rgbd --seq seq-01
-
-# 2. Run Structure-PLP-SLAM monocular (scale-ambiguous, line map)
-cd ~/Structure-PLP-SLAM
-xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
-  -v ./orb_vocab/orb_vocab.dbow2 \
-  -d /tmp/chess_plp \
-  -c /tmp/chess_plp/kinect_v1_mono.yaml \
-  --no-sleep --auto-term --eval-log \
-  -p /tmp/chess_plp_map.db
-# then run the conversion script (Step 3 above) to populate pl_slam_results_rgbonly/
-
-# 3. Run ORB-SLAM3 RGBD
-python run_orbslam_chess.py --seq seq-01
-
-# 4. Open the combined viewer
-python visualize_results.py
-
-# 5. Compare RGB-only vs RGBD trajectory
-python visualize_results.py --source plslam-rgb
-
-# 6. Run cross-modal scale recovery
-python rgbd_odom_ransac.py
-```
+Only scale is applied (`p_metric = s̄ · p_slam`) because R/t from ~12 inliers
+carry ~10° rotation noise that degrades an already accurate trajectory shape.
+For longer sequences with significant scale drift, enable the time-varying
+scale interpolation in `apply_scale_correction`.

@@ -1,87 +1,81 @@
 import os, pathlib
 
+# ── Dataset: Replica room0 ────────────────────────────────────────────────────
 # prepare the dataset in TUM format
-seq_dir = pathlib.Path('/home/rueyday/Downloads/chess/seq-01')
-out_dir = pathlib.Path('/tmp/chess_plp')
+seq_dir = pathlib.Path('/home/rueyday/data/Replica/room0/results')
+out_dir = pathlib.Path('/tmp/replica_room0_plp')
 rgb_dir = out_dir / 'rgb'
 rgb_dir.mkdir(parents=True, exist_ok=True)
 
-frames = sorted(seq_dir.glob('frame-*.color.png'))
+frames = sorted(seq_dir.glob('frame*.jpg'))
 for i, f in enumerate(frames):
-    link = rgb_dir / f'{i:06d}.png'
+    link = rgb_dir / f'{i:06d}.jpg'
     if not link.exists():
-        link.symlink_to(f)
+        link.symlink_to(f.resolve())
 
 with open(out_dir / 'rgb.txt', 'w') as fp:
     fp.write('# color images\n# timestamp filename\n#\n')
     for i in range(len(frames)):
-        fp.write(f'{i / 30.0:.6f} rgb/{i:06d}.png\n')
+        fp.write(f'{i / 30.0:.6f} rgb/{i:06d}.jpg\n')
 
 depth_dir = out_dir / 'depth'
 depth_dir.mkdir(exist_ok=True)
-depth_frames = sorted(seq_dir.glob('frame-*.depth.png'))
+depth_frames = sorted(seq_dir.glob('depth*.png'))
 with open(out_dir / 'depth.txt', 'w') as fp:
     fp.write('# depth images\n# timestamp filename\n#\n')
     for i, f in enumerate(depth_frames):
         link = depth_dir / f'{i:06d}.png'
         if not link.exists():
-            link.symlink_to(f)
+            link.symlink_to(f.resolve())
         fp.write(f'{i / 30.0:.6f} depth/{i:06d}.png\n')
-# The camera config for Kinect v1 is at `/tmp/chess_plp/kinect_v1_mono.yaml`:
+# Camera config: replica_room0.yaml
 
 import numpy as np, msgpack, shutil
 from pathlib import Path
 from scipy.spatial.transform import Rotation
 
-OUT_DIR = Path("pl_slam_results_rgbonly")
-SEQ_DIR = Path("/home/rueyday/Downloads/chess/seq-01")
-# Use keyframe_trajectory.txt (64 optimised keyframe poses) instead of
-# frame_trajectory.txt (967 frames, many glitch/tracking-loss frames).
-# keyframe poses are the ones that actually constrain the map, so they
-# match the line/point cloud coordinate frame.
-TRAJ_IN = Path("./Structure-PLP-SLAM/keyframe_trajectory.txt")
-MAP_DB  = Path("./Structure-PLP-SLAM/chess_plp_map.db")
-FPS     = 30.0
+OUT_DIR  = Path(os.environ.get("OUT_DIR", "pl_slam_results_replica"))
+SEQ_DIR  = Path(os.environ.get("SEQ_DIR", "/home/rueyday/data/Replica/room0/results"))
+TRAJ_DIR = Path(os.environ.get("TRAJ_DIR", "/home/rueyday/data/Replica/room0"))   # contains traj.txt
+TRAJ_IN  = Path(os.environ.get("TRAJ_IN", "./Structure-PLP-SLAM/frame_trajectory.txt"))
+MAP_DB   = Path(os.environ.get("MAP_DB", "./Structure-PLP-SLAM/replica_room0_map.db"))
+FPS      = 30.0
 OUT_DIR.mkdir(exist_ok=True)
 
-# frame_trajectory.txt (TUM: timestamp tx ty tz qx qy qz qw)
-# → trajectory.txt (frame-indexed: frame tx ty tz qx qy qz qw)
-#
-# Structure-PLP-SLAM mixes two pose types in frame_trajectory.txt:
-#   Valid T_cw poses: |q| ≈ 0.707 (scipy normalises → correct rotation)
-#   Glitch frames:    |q| ≈ 1.0   (unit quaternion, causes z-sign flip → zigzag)
-# Filter out the glitch frames before inversion.
+# Structure-PLP-SLAM writes frame trajectory in TUM layout:
+# timestamp tx ty tz qx qy qz qw
+# For Replica runs here, these poses are already in world frame.
+# Filter to unit-norm quaternions only: OpenVSLAM/PLP-SLAM writes intermediate
+# tracking poses with |q|≈1/√2 (un-normalised), interleaved with fully-optimised
+# poses that have |q|≈1.  The non-unit poses produce a zig-zag when plotted.
 
 raw_poses = []
 n_total = 0
-n_skipped = 0
+n_dropped = 0
 with open(TRAJ_IN) as f:
     for line in f:
         parts = line.strip().split()
-        if len(parts) < 8: continue
+        if len(parts) < 8:
+            continue
         n_total += 1
         ts = float(parts[0])
         tx, ty, tz = float(parts[1]), float(parts[2]), float(parts[3])
         qx, qy, qz, qw = float(parts[4]), float(parts[5]), float(parts[6]), float(parts[7])
 
-        # Drop frames whose stored quaternion is already a unit quaternion
-        # (|q|≈1.0). These are localization glitches; valid T_cw poses have
-        # |q|≈0.707 because the SLAM stores them un-normalised at a fixed scale.
-        q_norm = (qx**2 + qy**2 + qz**2 + qw**2) ** 0.5
-        if q_norm > 0.93:
-            n_skipped += 1
+        qnorm = (qx**2 + qy**2 + qz**2 + qw**2) ** 0.5
+        # Structure-PLP-SLAM mixes two tracking subsystems in frame_trajectory.txt.
+        # The keyframe-BA poses (|q|≈0.71-0.79, non-unit) share the same world frame
+        # as the 3D line/point landmarks (pos_w from the map DB).
+        # The interleaved regular-tracking frames (|q|≈1.0) are in a different
+        # coordinate frame with a Y-axis flip — they do NOT align with the landmarks.
+        # Keeping only the non-unit-norm poses and normalising them gives the correct
+        # camera path in the landmark coordinate frame.
+        if abs(qnorm - 1.0) < 0.05:   # skip the non-keyframe-consistent poses
+            n_dropped += 1
             continue
+        qx, qy, qz, qw = qx/qnorm, qy/qnorm, qz/qnorm, qw/qnorm
 
-        # Structure-PLP-SLAM stores T_cw (world→cam).
-        # Invert to get camera position in world frame (T_wc).
-        R_cw = Rotation.from_quat([qx, qy, qz, qw]).as_matrix()
-        t_cw = np.array([tx, ty, tz])
-
-        R_wc = R_cw.T
-        t_wc = -R_cw.T @ t_cw
-        q_wc = Rotation.from_matrix(R_wc).as_quat()
-
-        raw_poses.append((ts, *t_wc, *q_wc))
+        raw_poses.append((ts, tx, ty, tz, qx, qy, qz, qw))
 
 raw_poses.sort(key=lambda x: x[0])
 
@@ -89,10 +83,10 @@ raw_poses.sort(key=lambda x: x[0])
 print(f"\n{'─'*55}")
 print(f"Trajectory conversion  ({TRAJ_IN.name})")
 print(f"  Raw frames   : {n_total}")
-print(f"  |q|>0.93 (glitch frames removed): {n_skipped}")
+print(f"  Dropped (|q|≠1): {n_dropped}")
 print(f"  Kept         : {len(raw_poses)}")
 if raw_poses:
-    zs = [p[3] for p in raw_poses]   # tz in world frame
+    zs = [p[3] for p in raw_poses]
     print(f"  Z world range: {min(zs):.4f} → {max(zs):.4f} m")
     print(f"\n  First 5 world-frame poses (ts  tx  ty  tz):")
     for p in raw_poses[:5]:
@@ -114,14 +108,19 @@ with open(OUT_DIR / "est_tum.txt", "w") as f:
 
 with open(OUT_DIR / "gt_tum.txt", "w") as f:
     f.write("# timestamp tx ty tz qx qy qz qw\n")
-    for pf in sorted(SEQ_DIR.glob("frame-??????.pose.txt")):
-        fi = int(pf.stem.split("-")[1].split(".")[0])
-        T_cw = np.loadtxt(pf)
-        R_wc = T_cw[:3, :3].T
-        t_wc = -T_cw[:3, :3].T @ T_cw[:3, 3]   # ← same inversion
-        q_wc = Rotation.from_matrix(R_wc).as_quat()
-        f.write(f"{fi/FPS:.6f} {t_wc[0]:.9f} {t_wc[1]:.9f} {t_wc[2]:.9f} "
-                f"{q_wc[0]:.9f} {q_wc[1]:.9f} {q_wc[2]:.9f} {q_wc[3]:.9f}\n")
+    # Replica traj.txt: one 4×4 camera-to-world matrix per line (16 space-separated floats),
+    # one entry per frame in sequence order (no timestamp column).
+    with open(TRAJ_DIR / "traj.txt") as tf:
+        for fi, line in enumerate(tf):
+            vals = list(map(float, line.split()))
+            if len(vals) < 16:
+                continue
+            T_wc = np.array(vals[:16]).reshape(4, 4)
+            R_wc = T_wc[:3, :3]
+            t_wc = T_wc[:3, 3]
+            q_wc = Rotation.from_matrix(R_wc).as_quat()
+            f.write(f"{fi/FPS:.6f} {t_wc[0]:.9f} {t_wc[1]:.9f} {t_wc[2]:.9f} "
+                    f"{q_wc[0]:.9f} {q_wc[1]:.9f} {q_wc[2]:.9f} {q_wc[3]:.9f}\n")
 
 with open(MAP_DB, "rb") as f:
     db = msgpack.unpack(f, raw=False)

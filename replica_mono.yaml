@@ -1,0 +1,31 @@
+# Structure-PLP-SLAM (OpenVSLAM-based) — Replica monocular (all rooms)
+# Camera: 1200×680, fx=fy=600, cx=599.5, cy=339.5
+
+Camera.name: "Replica_mono"
+Camera.model: "perspective"
+Camera.setup: "monocular"
+Camera.color_order: "RGB"
+
+Camera.cols: 1200
+Camera.rows: 680
+Camera.fps: 30.0
+
+Camera.fx: 600.0
+Camera.fy: 600.0
+Camera.cx: 599.5
+Camera.cy: 339.5
+
+Camera.k1: 0.0
+Camera.k2: 0.0
+Camera.p1: 0.0
+Camera.p2: 0.0
+Camera.k3: 0.0
+
+Camera.focal_x_baseline: 0.0
+
+# ORB feature extractor — tuned for better tracking / loop closure
+Feature.max_num_keypoints: 3000
+Feature.scale_factor: 1.2
+Feature.num_levels: 8
+Feature.ini_fast_threshold: 12
+Feature.min_fast_threshold: 4
