@@ -1,0 +1,7 @@
+[submodule "ScalePluckerNet"]
+	path = ScalePluckerNet
+	url = https://github.com/rueyday/ScalePluckerNet.git
+
+[submodule "Structure-PLP-SLAM"]
+	path = Structure-PLP-SLAM
+	url = https://github.com/rueyday/Structure-PLP-SLAM

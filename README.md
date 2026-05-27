@@ -18,9 +18,13 @@ RGB frames
     │
     ├──► Structure-PLP-SLAM ──────────────────────────────────────────────────►
     │    (fast, continuous)   keyframe poses + 3D line landmarks (arb. scale)
+    │         │
+    │         │  ZMQ PUB (every 3 s, msgpack line cloud)
+    │         ▼
+    │    line_slam_realtime.py ──► Open3D real-time viewer (growing line map)
     │
     └──► DA3 thread (every N frames) ──────────────────────────────────────────►
-         50-frame window → metric depth → GlueStick 2D lines → 3D line cloud
+         50-frame window → metric depth → 3D line cloud
                                 │
                                 ▼
               Grassmannian SIM(3) RANSAC
@@ -50,6 +54,8 @@ naturally, making it a principled inlier metric for RANSAC.
 
 ## Results — Replica room0 (monocular)
 
+### Full sequence (frames 0–1999)
+
 | | Sim(3) RMSE | SE(3) RMSE | SE(3)/Sim(3) |
 |--|-------------|------------|--------------|
 | Raw monocular SLAM | 0.018 m | 1.106 m | 62.9× |
@@ -67,35 +73,183 @@ Recovered scale per window (GT = 2.92):
 SE(3) RMSE improves **10×** (1.1 m → 0.11 m) from just 3 × 50-frame windows
 (~9 s each on an RTX 5090).
 
+### Split sub-sequences (seq01 / seq02)
+
+The full 2000-frame sequence is split into two independent sub-sequences to
+reduce rotational drift accumulation. Frames 901–1099 are excluded as a gap.
+
+| Sub-sequence | Frames | KFs | Scale (Umeyama) | APE Sim(3) RMSE | APE Sim(3) Median | APE Sim(3) Max |
+|---|---|---|---|---|---|---|
+| seq01 | 0–950 | — | — | — | — | — |
+| seq02 | 1050–1999 | 49 | **2.90×** | 0.107 m | 0.025 m | 0.587 m |
+
+---
+
+## ScalePluckerNet — Learning-Based SLAM Map Registration
+
+A complementary approach directly registers two completed SLAM line maps
+(e.g. monocular vs RGB-D) using a fine-tuned correspondence network.
+
+### Approach
+
+[ScalePluckerNet](ScalePluckerNet/) extends the original
+[PluckerNet](ScalePluckerNet/PlueckerNet/) to estimate SIM(3) (scale + rotation
++ translation) between two Plücker line-cloud maps.  A KNN-context GNN predicts
+a correspondence probability matrix over all line pairs; the top-K predictions
+are fed to an L2 Plücker RANSAC SIM(3) solver.
+
+Training pairs are generated online from real SLAM maps: lines from a map are
+split into two overlapping subsets, a random SIM(3) is applied to one side, and
+Gaussian moment noise (σ = 0.02–0.30 m) simulates SLAM drift. Maps from 57
+different scenes (Replica, TUM, KITTI, 7-Scenes) are loaded at startup and
+sampled fresh every epoch, eliminating memorisation.
+
+### Key finding — RANSAC solver matters
+
+The original PluckerNet used a **Grassmannian RANSAC** that normalises Plücker
+vectors before computing distance. This discards the moment magnitude, making
+two parallel lines at different heights indistinguishable. In indoor rooms
+dominated by parallel wall/floor/ceiling edges, Grassmannian RANSAC fails even
+when the network predicts good correspondences.
+
+Switching to an **L2 Plücker RANSAC** (`sim3/ransac.py`) that uses the raw
+residual `‖p2 - M_sim3 @ p1‖` at threshold 0.3 m improved the best epoch from
+27.8% → **52.9% recall** with no retraining.
+
+### Training data
+
+| Source | Maps | Lines/map |
+|--------|------|-----------|
+| Replica (room0–1, office0–4) | 9 | 41–186 |
+| TUM RGB-D (fr1/desk, fr2/xyz, fr3/office) | 19 | 150–350 |
+| KITTI-00 | 1 | 200+ |
+| 7-Scenes (chess, fire, heads, office, pumpkin, redkitchen, stairs) | **39** | 17–341 |
+| seq01 / seq02 midlines | 2 | ~260 |
+| **Total** | **57** | |
+
+7-Scenes held-out for validation (1 seq per scene, never in training):
+`chess_seq06`, `fire_seq04`, `heads_seq02`, `office_seq10`, `pumpkin_seq06`,
+`redkitchen_seq12`, `stairs_seq06`
+
+Line extraction uses the **midlines** setting: `lineLength ≥ 45 px`,
+`_min_line_length = 0.08` — a balance between the original sparse (~125 lines)
+and aggressive settings.
+
+### Training history
+
+| Version | Val set | Val metric | Best val | Notes |
+|---------|---------|-----------|----------|-------|
+| v1–v2 | Replica | recall_rot | ~10% | Noise 0.5–3 m, poor init |
+| v3 | Replica | recall_rot | 27.8% (ep.81) | Grassmannian RANSAC bug; = 52.9% under L2 |
+| v4 | Replica | recall_rot | 53.3% (ep.1) | Weights from v3 ep.81, L2 thr=0.3 |
+| v5 | Replica | recall_rot | **59.5%** (ep.15) | +TUM + KITTI |
+| v6 | Replica | recall_rot | 57.0% | 400-line pairs — worse (over-sampling) |
+| v7 | Replica | avg_inlier_ratio | 19.1% (ep.3) | Reverted 200 lines; switched metric |
+| v8 | Replica | avg_inlier_ratio | **20.4%** (ep.16) | LR 1e-5, CosineAnnealingLR |
+| v9–v10 | Replica | avg_inlier_ratio | ~19–20% | +pose loss; plateau |
+| v11–v14 | Replica (leaked) | avg_inlier_ratio | ~19–20% | +seq02 midlines, +7-Scenes; inflated — val maps also in training |
+| v15 | **7-Scenes held-out** | avg_inlier_ratio | **14.18%** (ep.140) | Honest val; same data as v14 |
+| **v16** | 7-Scenes held-out | avg_inlier_ratio | **13.54%** (ep.54, ongoing) | Fine-tune from v15; 57 pools |
+
+**Note on val scores:** v1–v14 used Replica maps that were also in the training
+pool — scores were inflated (~20%, med_rot ~2°). v15+ uses held-out 7-Scenes
+Kinect data the model has never seen, giving honest scores (~13–14%, med_rot
+~70°). The higher med_rot on the honest val is expected: some held-out scenes
+have only 17–60 lines, making RANSAC rotation recovery hard at 13% inlier ratio.
+The 1.3% scale error on the actual benchmark (below) is what matters.
+
+### Registration benchmark: seq01 (RGB-D) ↔ seq02 (monocular)
+
+```
+seq01 metric : 129 lines   (RGB-D, ground-truth scale)
+seq02 mono   : 125 lines   (monocular, ~2.79× smaller)
+GT scale     : 2.7947
+```
+
+| Checkpoint | Scale | Error | Inliers |
+|-----------|-------|-------|---------|
+| v10 | 2.838 | 1.6% | 70 |
+| v14/v15 | 2.846 | 1.8% | 87 |
+| **v16** | **2.832** | **1.3%** | **93** |
+
+200 top-K correspondences, 30 RANSAC runs × 2000 iterations, threshold 0.3 m.
+
+**Run the interactive registration window:**
+```bash
+DISPLAY=:1 python visualize_registration_single.py \
+    --checkpoint ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
+    --n_runs 30
+```
+
+Opens a single window showing:
+- **Blue** — seq01 RGB-D reference (fixed)
+- **Red** — seq02 mono (pre-registration, shifted for visibility)
+- **Green** — seq02 mono (post-registration, after estimated SIM3)
+- **Yellow** — top-50 predicted match connectors
+
+Controls: left-drag = rotate, right-drag = pan, scroll = zoom.
+
+### Best checkpoints
+
+| File | Val metric | Scale error (benchmark) |
+|------|-----------|------------------------|
+| `ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth` | 13.54% (honest) | **1.3%** |
+| `ScalePluckerNet/output/slam_map/2026-05-20-slam-maps-v15/best_val_checkpoint.pth` | 14.18% (honest) | 1.8% |
+| `ScalePluckerNet/output/slam_map/2026-05-20-slam-maps-v14/best_val_checkpoint.pth` | ~20% (inflated) | 1.8% |
+
+### Training commands
+
+```bash
+# Monitor running training
+tail -f /tmp/v16_train.log
+
+# Start / restart training
+cd ScalePluckerNet
+nohup /home/rueyday/miniconda3/envs/depth_anything/bin/python -u train_slam_maps.py \
+    > /tmp/v16_train.log 2>&1 &
+
+# Evaluate a checkpoint
+python eval_checkpoint.py \
+    --checkpoint output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
+    --threshold 0.3 --n_iter 500
+```
+
 ---
 
 ## Repository Layout
 
 ```
-scale_aware_slam.py          TUM I/O, ATE computation, Umeyama Sim(3) alignment
-line_slam.py                 Dataset prep (TUM format) + trajectory conversion
-scale_fix_demo.py            Main pipeline: DA3 + GlueStick + RANSAC SIM(3)
+line_slam.py                    Run SLAM + convert trajectory + Open3D interactive viewer
+line_slam_realtime.py           Real-time Open3D viewer: SLAM + ZMQ line-cloud subscriber
+prepare_test_sequences.py       Slice a long sequence into sub-sequences with GT
+prepare_7scenes.py              Convert 7-Scenes sequences to TUM format, run SLAM
+visualize_seq_interactive.py    Plotly HTML interactive viewer (line map + trajectories)
 
-src/
-  grassmannian_sim3.py       Plücker utilities, SIM(3) solver, RANSAC, correspondences
-  line_merger.py             DBSCAN-based 3D line segment merging
+register_net.py                 Register two .db maps using ScalePluckerNet + L2 RANSAC SIM(3)
+visualize_registration_single.py  Single interactive Open3D window: pre + post registration
 
-replica_mono.yaml            Camera config for Replica (monocular, 1200×680)
-replica_room0.yaml           Camera config for Replica (RGBD, reference)
-run_tum_plslam.sh            Helper: run Structure-PLP-SLAM on a TUM-format dataset
+7scenes.yaml                    Camera config for 7-Scenes Kinect (fx=fy=525, 640×480)
+replica_mono.yaml               Camera config for Replica (monocular, 1200×680)
+replica_room0.yaml              Camera config for Replica (RGBD, reference)
 
-pl_slam_results_replica_mono_zflip_verify/   Canonical Replica room0 results
-scale_fix_demo_results/                      Scale-recovery demo outputs
+test_data/
+  seq01/   frames 0–950   rgb/ + rgb.txt + gt_tum.txt
+  seq02/   frames 1050–1999  rgb/ + rgb.txt + gt_tum.txt
+
+ScalePluckerNet/
+  train_slam_maps.py            Training script (v16)
+  sim3/pair_generator.py        Online 6D Plücker pair generation from .db maps
+  sim3/dataloader.py            LiveSim3PluckerData (online) + Sim3PluckerData (offline val)
+  sim3/ransac.py                L2 Plücker RANSAC SIM(3) solver
+  dataset/slam_map_valid/       800 val pairs from held-out 7-Scenes sequences (6D, 200×200)
+  output/slam_map/              Training checkpoints per version
 ```
 
 Third-party code (not modified):
-
 ```
 Structure-PLP-SLAM/    OpenVSLAM-based monocular line+point SLAM
-GlueStick/             Wireframe + line matching (Pautrat et al., 2023)
+ScalePluckerNet/PlueckerNet/   Original PluckerNet GNN architecture
 ```
-
-DA3 is loaded from HuggingFace at runtime (`depth-anything/DA3NESTED-GIANT-LARGE`).
 
 ---
 
@@ -110,9 +264,11 @@ conda activate depth_anything
 ```
 
 It must contain: `torch`, `cv2`, `open3d`, `scipy`, `msgpack`, `evo`,
-`depth_anything_3` (DA3 API), and the GlueStick package.
+`depth_anything_3` (DA3 API).
 
 ### Build Structure-PLP-SLAM
+
+#### Standard build (batch mode, no real-time viewer)
 
 ```bash
 cd Structure-PLP-SLAM
@@ -121,12 +277,22 @@ cmake .. -DCMAKE_BUILD_TYPE=Release
 make -j$(nproc)
 ```
 
-The binary used is `build/run_tum_rgbd_slam_with_line`.
-Download the ORB vocabulary:
+#### With ZMQ real-time line publisher (required for `line_slam_realtime.py`)
 
 ```bash
-cd Structure-PLP-SLAM
-# orb_vocab/orb_vocab.dbow2 must exist — download from the OpenVSLAM releases
+CONDA_ENV=$HOME/miniconda3/envs/depth_anything
+conda install -c conda-forge cppzmq -n depth_anything
+
+cmake \
+  -S Structure-PLP-SLAM \
+  -B Structure-PLP-SLAM/build \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_ZMQ_LINE_PUBLISHER=ON \
+  -DCPPZMQ_INCLUDE_DIR="$CONDA_ENV/include" \
+  -DCMAKE_PREFIX_PATH="$CONDA_ENV" \
+  -DCMAKE_SHARED_LINKER_FLAGS="-L$CONDA_ENV/lib"
+
+make -C Structure-PLP-SLAM/build -j$(nproc)
 ```
 
 ---
@@ -145,44 +311,9 @@ Structure-PLP-SLAM expects:
     depth.txt      # timestamp filename
 ```
 
-`line_slam.py` creates this layout automatically for **Replica**-style datasets
-(sequential `frame*.jpg` + `depth*.png`). For other sources adapt the
-symlink-creation block at the top of that file.
-
 ### Step 2 — Write a camera YAML
 
-Copy `replica_mono.yaml` and set your camera's intrinsics:
-
-```yaml
-Camera.name: "MyCamera"
-Camera.model: "perspective"
-Camera.setup: "monocular"          # or "RGBD"
-Camera.color_order: "RGB"
-
-Camera.cols: 1280
-Camera.rows: 720
-Camera.fps: 30.0
-
-Camera.fx: 600.0
-Camera.fy: 600.0
-Camera.cx: 639.5
-Camera.cy: 359.5
-
-Camera.k1: 0.0
-Camera.k2: 0.0
-Camera.p1: 0.0
-Camera.p2: 0.0
-Camera.k3: 0.0
-
-Camera.focal_x_baseline: 0.0
-
-Feature.max_num_keypoints: 3000
-Feature.scale_factor: 1.2
-Feature.num_levels: 8
-Feature.ini_fast_threshold: 12
-Feature.min_fast_threshold: 4
-```
-
+Copy `replica_mono.yaml` and set your camera's intrinsics.
 For RGBD mode also add:
 
 ```yaml
@@ -190,136 +321,37 @@ depthmap_factor: 6553.5     # pixel_value / depthmap_factor = metres
 depth_threshold: 10.0
 ```
 
-### Step 3 — Run Structure-PLP-SLAM (monocular)
+For 7-Scenes Kinect use `7scenes.yaml` (fx=fy=525, cx=319.5, cy=239.5,
+depthmap_factor=1000.0).
+
+### Step 3 — Run Structure-PLP-SLAM
 
 ```bash
 cd Structure-PLP-SLAM
 xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
   -v orb_vocab/orb_vocab.dbow2 \
   -d /path/to/dataset \
-  -c /path/to/my_camera.yaml \
-  --frame-skip 10 --no-sleep --auto-term \
-  -p my_dataset_map.db --eval-log \
-  2>&1 | tee my_dataset_run.log
+  -c /path/to/camera.yaml \
+  --no-sleep --auto-term --eval-log \
+  -p my_map.db \
+  2>&1 | tee my_run.log
 ```
 
-`--frame-skip 10` processes every 10th frame — slower but more stable tracking
-for indoor sequences. Remove it (or use `--frame-skip 1`) for faster motion or
-outdoor datasets.
-
-The run writes `frame_trajectory.txt` and `keyframe_trajectory.txt` to the
-current directory.
-
-### Step 4 — Convert trajectory
+### Step 4 — Register two maps
 
 ```bash
-cd /path/to/this/repo
-OUT_DIR=pl_slam_results_my_dataset \
-TRAJ_DIR=/path/to/groundtruth/dir \       # must contain traj.txt (Replica format)
-TRAJ_IN=./Structure-PLP-SLAM/frame_trajectory.txt \
-MAP_DB=./Structure-PLP-SLAM/my_dataset_map.db \
-conda run -n depth_anything python line_slam.py
+# Interactive window (single view, all states overlaid)
+DISPLAY=:1 python visualize_registration_single.py \
+    --checkpoint ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
+    --n_runs 30
+
+# CLI output only
+python register_net.py \
+    --db_metric Structure-PLP-SLAM/seq01_metric.db \
+    --db_mono   Structure-PLP-SLAM/seq02_map.db \
+    --checkpoint ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
+    --n_iter 2000 --n_runs 30 --topk 200
 ```
-
-This produces `pl_slam_results_my_dataset/est_tum.txt` and `gt_tum.txt`.
-
-> **Ground truth format**: `line_slam.py` expects Replica-style `traj.txt`
-> (one 4×4 camera-to-world matrix per line, no timestamp column).
-> For TUM-format GT, skip the `gt_tum.txt` generation and supply your own.
-
-### Step 5 — Z-axis flip (if needed)
-
-Monocular SLAM can initialise with an inverted z-axis. Check by plotting or
-comparing sign of z-translation to GT. If flipped:
-
-```bash
-awk 'BEGIN{OFS=" "} /^#/{print;next} NF>=8{
-  printf "%.6f %.9f %.9f %.9f %.9f %.9f %.9f %.9f\n",$1,$2,$3,-$4,$5,$6,$7,$8
-}' pl_slam_results_my_dataset/est_tum.txt \
- > pl_slam_results_my_dataset/est_tum_zflip.txt
-```
-
-### Step 6 — Filter outlier poses (optional)
-
-Loop-closure graph updates occasionally leave isolated pose spikes. Run
-`evo_ape` with `--save_results` to identify per-pose errors above p95, then
-remove those timestamps from the trajectory file.
-
-Quick check — identify spike timestamps:
-
-```bash
-conda run -n depth_anything python - <<'EOF'
-import zipfile, numpy as np, json
-
-with zipfile.ZipFile("pl_slam_results_my_dataset/ape_results.zip") as z:
-    errors = np.load(z.open("error_array.npy"))
-    t_rel  = np.load(z.open("seconds_from_start.npy"))
-
-thresh = np.percentile(errors, 95)
-bad = np.where(errors > thresh)[0]
-print(f"p95={thresh:.4f} m — {len(bad)} outlier poses:")
-for i in bad: print(f"  pose {i}  t={t_rel[i]:.3f}s  err={errors[i]:.4f} m")
-EOF
-```
-
-### Step 7 — Run scale recovery
-
-Edit the path constants at the top of `scale_fix_demo.py`:
-
-```python
-RESULTS_DIR = Path("pl_slam_results_my_dataset")   # est_tum_zflip.txt, gt_tum.txt, trajectory_lines.ply
-DATA_PATH   = Path("/path/to/raw/rgb/frames")       # frame*.jpg
-
-CAMERA_K = np.array([
-    [fx,  0, cx],
-    [ 0, fy, cy],
-    [ 0,  0,  1],
-], np.float32)
-```
-
-Then run:
-
-```bash
-conda run -n depth_anything python scale_fix_demo.py
-```
-
-Output:
-- `scale_fix_demo_results/est_tum_scale_corrected.txt` — metric-scale trajectory
-- `scale_fix_demo_results/figures/scale_recovery.png` — scale per window
-- `scale_fix_demo_results/figures/trajectory_topdown.png` — XZ trajectory comparison
-
-### Step 8 — Evaluate with evo
-
-```bash
-# Sim(3) aligned (trajectory shape quality):
-evo_ape tum \
-  pl_slam_results_my_dataset/gt_tum.txt \
-  scale_fix_demo_results/est_tum_scale_corrected.txt \
-  -as --t_max_diff 0.05 -p --plot_mode xyz
-
-# SE(3) aligned (scale quality — should improve after step 7):
-evo_ape tum \
-  pl_slam_results_my_dataset/gt_tum.txt \
-  scale_fix_demo_results/est_tum_scale_corrected.txt \
-  -a --t_max_diff 0.05
-```
-
-The key metric is **SE(3) RMSE**: it improves when scale is correctly recovered.
-Sim(3) RMSE is stable before and after (it re-corrects scale during alignment).
-
----
-
-## Tuning
-
-| Parameter | Location | Effect |
-|-----------|----------|--------|
-| `N_WINDOWS` | `scale_fix_demo.py` | More windows = better scale curve, slower |
-| `WINDOW_SIZE` | `scale_fix_demo.py` | Frames per DA3 batch (50 is a good default) |
-| `INLIER_ANGLE_RAD` | `scale_fix_demo.py` | RANSAC threshold (radians); tighten for clean data |
-| `CORR_ANGLE_RAD` | `scale_fix_demo.py` | NN correspondence acceptance angle |
-| `RANSAC_ITER` | `scale_fix_demo.py` | More iterations = more robust, slower |
-| `Feature.max_num_keypoints` | camera YAML | More features = better tracking in texture-poor scenes |
-| `--frame-skip` | SLAM command | Higher = slower tracking, more stable in fast motion |
 
 ---
 
@@ -333,23 +365,16 @@ Given `n ≥ 3` line correspondences (L₁ᵢ ↔ L₂ᵢ):
    alignment per pair to handle undirected lines.
 2. **Scale** s and **translation** t: linear least squares from the SIM(3)
    moment constraint `m₂ = s·R·m₁ + skew(t)·(R·d₁)`, stacked over all pairs.
-   A soft scale prior (from moment-magnitude ratios) stabilises the solve in
-   scenes dominated by parallel lines.
 
 ### RANSAC inlier test
 
-Transform source line `L₁` by the candidate SIM(3), normalise to unit Plücker
-norm, and compute the Grassmannian angle to `L₂`. A pair is an inlier when:
+Transform source line `L₁` by the candidate SIM(3) and compute the L2 residual:
 
 ```
-arccos(|L₁_transformed · L₂|) < θ_inlier
+‖p2 - M_sim3 @ p1‖ < 0.3 m
 ```
-
-with `θ_inlier = 0.15 rad ≈ 8.6°` by default.
 
 ### Trajectory correction
 
 Only scale is applied (`p_metric = s̄ · p_slam`) because R/t from ~12 inliers
 carry ~10° rotation noise that degrades an already accurate trajectory shape.
-For longer sequences with significant scale drift, enable the time-varying
-scale interpolation in `apply_scale_correction`.

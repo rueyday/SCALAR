@@ -1,172 +1,373 @@
-import os, pathlib
+"""
+line_slam_realtime.py
+=====================
+Run Structure-PLP-SLAM and visualise the growing line map in real-time.
 
-# ── Dataset: Replica room0 ────────────────────────────────────────────────────
-# prepare the dataset in TUM format
-seq_dir = pathlib.Path('/home/rueyday/data/Replica/room0/results')
-out_dir = pathlib.Path('/tmp/replica_room0_plp')
-rgb_dir = out_dir / 'rgb'
-rgb_dir.mkdir(parents=True, exist_ok=True)
+The SLAM binary publishes its 3-D line landmarks, keyframe poses, and
+factor graph edges over ZMQ every --zmq-interval seconds.  This script
+subscribes, decodes the msgpack payload, and shows three views:
 
-frames = sorted(seq_dir.glob('frame*.jpg'))
-for i, f in enumerate(frames):
-    link = rgb_dir / f'{i:06d}.jpg'
-    if not link.exists():
-        link.symlink_to(f.resolve())
+  • Open3D 3-D window  — line map (plasma by obs count) + factor graph
+                         (blue = spanning-tree edges, orange = loop closures,
+                          green sphere = current camera)
+  • OpenCV window      — current RGB frame being tracked
 
-with open(out_dir / 'rgb.txt', 'w') as fp:
-    fp.write('# color images\n# timestamp filename\n#\n')
-    for i in range(len(frames)):
-        fp.write(f'{i / 30.0:.6f} rgb/{i:06d}.jpg\n')
+Usage:
+  TUM_DIR=test_data/seq02 \\
+  /path/to/envs/depth_anything/bin/python line_slam.py
 
-depth_dir = out_dir / 'depth'
-depth_dir.mkdir(exist_ok=True)
-depth_frames = sorted(seq_dir.glob('depth*.png'))
-with open(out_dir / 'depth.txt', 'w') as fp:
-    fp.write('# depth images\n# timestamp filename\n#\n')
-    for i, f in enumerate(depth_frames):
-        link = depth_dir / f'{i:06d}.png'
-        if not link.exists():
-            link.symlink_to(f.resolve())
-        fp.write(f'{i / 30.0:.6f} depth/{i:06d}.png\n')
-# Camera config: replica_room0.yaml
+Env vars (all optional):
+  TUM_DIR        Pre-prepared TUM dataset.  Default: test_data/seq02
+  CONFIG         Camera YAML.               Default: replica_mono.yaml
+  MAP_DB         Output map DB.             Default: Structure-PLP-SLAM/slam_map.db
+  ZMQ_ENDPOINT   ZMQ address for SLAM publisher.  Default: tcp://localhost:5557
+  ZMQ_INTERVAL   How often SLAM publishes (sec).  Default: 3
+  ZMQ_FPS        Publish rate used on the SLAM side (frames/s).  Default: 15
+"""
 
-import numpy as np, msgpack, shutil
+import os
+import subprocess
+import sys
+import threading
+import time
 from pathlib import Path
-from scipy.spatial.transform import Rotation
 
-OUT_DIR  = Path(os.environ.get("OUT_DIR", "pl_slam_results_replica"))
-SEQ_DIR  = Path(os.environ.get("SEQ_DIR", "/home/rueyday/data/Replica/room0/results"))
-TRAJ_DIR = Path(os.environ.get("TRAJ_DIR", "/home/rueyday/data/Replica/room0"))   # contains traj.txt
-TRAJ_IN  = Path(os.environ.get("TRAJ_IN", "./Structure-PLP-SLAM/frame_trajectory.txt"))
-MAP_DB   = Path(os.environ.get("MAP_DB", "./Structure-PLP-SLAM/replica_room0_map.db"))
-FPS      = 30.0
-OUT_DIR.mkdir(exist_ok=True)
+import cv2
+import msgpack
+import numpy as np
+import open3d as o3d
 
-# Structure-PLP-SLAM writes frame trajectory in TUM layout:
-# timestamp tx ty tz qx qy qz qw
-# For Replica runs here, these poses are already in world frame.
-# Filter to unit-norm quaternions only: OpenVSLAM/PLP-SLAM writes intermediate
-# tracking poses with |q|≈1/√2 (un-normalised), interleaved with fully-optimised
-# poses that have |q|≈1.  The non-unit poses produce a zig-zag when plotted.
+# ── Config ─────────────────────────────────────────────────────────────────────
+ROOT     = Path(__file__).resolve().parent
+SLAM_DIR = ROOT / "Structure-PLP-SLAM"
+SLAM_BIN = SLAM_DIR / "build" / "run_tum_rgbd_slam_with_line"
+VOCAB    = SLAM_DIR / "orb_vocab" / "orb_vocab.dbow2"
 
-raw_poses = []
-n_total = 0
-n_dropped = 0
-with open(TRAJ_IN) as f:
-    for line in f:
-        parts = line.strip().split()
-        if len(parts) < 8:
+TUM_DIR      = Path(os.environ.get("TUM_DIR",   "test_data/seq02"))
+CONFIG       = Path(os.environ.get("CONFIG",    str(ROOT / "replica_mono.yaml")))
+MAP_DB       = Path(os.environ.get("MAP_DB",    str(SLAM_DIR / "slam_map.db")))
+ZMQ_ENDPOINT = os.environ.get("ZMQ_ENDPOINT",  "tcp://localhost:5557")
+ZMQ_BIND     = os.environ.get("ZMQ_BIND",      "tcp://*:5557")
+ZMQ_INTERVAL = float(os.environ.get("ZMQ_INTERVAL", "3"))
+FPS          = float(os.environ.get("ZMQ_FPS",      "15"))
+
+# ── Prepare TUM dataset at target FPS ─────────────────────────────────────────
+def ensure_dataset(tum_dir: Path, fps: float) -> tuple[Path, list]:
+    import tempfile
+    rgb_txt = tum_dir / "rgb.txt"
+    entries = [l.split() for l in open(rgb_txt) if not l.startswith("#") and l.strip()]
+
+    staging = Path(tempfile.mkdtemp(prefix="slam_rt_"))
+    (staging / "rgb").symlink_to(tum_dir.resolve() / "rgb")
+
+    with open(staging / "rgb.txt", "w") as f:
+        f.write("# color images\n# timestamp filename\n#\n")
+        for i, (_, name) in enumerate(entries):
+            f.write(f"{i/fps:.6f} {name}\n")
+
+    with open(staging / "depth.txt", "w") as f:
+        f.write("# depth images\n# timestamp filename\n#\n")
+        for i, (_, name) in enumerate(entries):
+            f.write(f"{i/fps:.6f} {name}\n")
+
+    print(f"[dataset] {len(entries)} frames at {fps} fps  →  {staging}")
+    return staging, entries          # entries: [(orig_ts, rel_path), ...]
+
+
+# ── SLAM subprocess ────────────────────────────────────────────────────────────
+def run_slam_subprocess(tum_dir, config, map_db, zmq_bind, zmq_interval):
+    cmd = [
+        str(SLAM_BIN),
+        "-v", str(VOCAB),
+        "-d", str(tum_dir.resolve()),
+        "-c", str(config.resolve()),
+        "--auto-term",
+        "--eval-log",
+        "-p", str(map_db.resolve()),
+        f"--zmq-endpoint={zmq_bind}",
+        f"--zmq-interval={zmq_interval}",
+    ]
+    env = os.environ.copy()
+    conda_lib = str(Path(sys.executable).parent.parent / "lib")
+    env["LD_LIBRARY_PATH"] = conda_lib + ":" + env.get("LD_LIBRARY_PATH", "")
+
+    print(f"[slam] starting:  {' '.join(cmd[-6:])}")
+    return subprocess.Popen(cmd, cwd=str(SLAM_DIR), env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True)
+
+
+# ── ZMQ subscriber thread ──────────────────────────────────────────────────────
+_lock     = threading.Lock()
+_payload  = {}          # {"lines": [...], "keyframes": [...], "edges": [...], ...}
+_new_data = threading.Event()
+_stop     = threading.Event()
+
+
+def zmq_recv_thread(endpoint: str):
+    import zmq
+    ctx  = zmq.Context()
+    sock = ctx.socket(zmq.SUB)
+    sock.connect(endpoint)
+    sock.setsockopt(zmq.SUBSCRIBE, b"")
+    sock.setsockopt(zmq.RCVTIMEO, 500)
+    print(f"[zmq] subscribed to {endpoint}")
+
+    while not _stop.is_set():
+        try:
+            raw = sock.recv()
+        except Exception:
             continue
-        n_total += 1
-        ts = float(parts[0])
-        tx, ty, tz = float(parts[1]), float(parts[2]), float(parts[3])
-        qx, qy, qz, qw = float(parts[4]), float(parts[5]), float(parts[6]), float(parts[7])
-
-        qnorm = (qx**2 + qy**2 + qz**2 + qw**2) ** 0.5
-        # Structure-PLP-SLAM mixes two tracking subsystems in frame_trajectory.txt.
-        # The keyframe-BA poses (|q|≈0.71-0.79, non-unit) share the same world frame
-        # as the 3D line/point landmarks (pos_w from the map DB).
-        # The interleaved regular-tracking frames (|q|≈1.0) are in a different
-        # coordinate frame with a Y-axis flip — they do NOT align with the landmarks.
-        # Keeping only the non-unit-norm poses and normalising them gives the correct
-        # camera path in the landmark coordinate frame.
-        if abs(qnorm - 1.0) < 0.05:   # skip the non-keyframe-consistent poses
-            n_dropped += 1
+        try:
+            data = msgpack.unpackb(raw, raw=False)
+        except Exception as e:
+            print(f"[zmq] decode error: {e}")
             continue
-        qx, qy, qz, qw = qx/qnorm, qy/qnorm, qz/qnorm, qw/qnorm
 
-        raw_poses.append((ts, tx, ty, tz, qx, qy, qz, qw))
+        # Support old format (plain list of lines) and new format (dict)
+        if isinstance(data, list):
+            data = {"lines": data, "keyframes": [], "edges": [], "loops": []}
 
-raw_poses.sort(key=lambda x: x[0])
+        with _lock:
+            _payload.clear()
+            _payload.update(data)
+        _new_data.set()
+        n_l  = len(data.get("lines", []))
+        n_kf = len(data.get("keyframes", []))
+        print(f"[zmq] {n_l} lines  {n_kf} keyframes")
 
-# ── Comparison print ──────────────────────────────────────────────────────────
-print(f"\n{'─'*55}")
-print(f"Trajectory conversion  ({TRAJ_IN.name})")
-print(f"  Raw frames   : {n_total}")
-print(f"  Dropped (|q|≠1): {n_dropped}")
-print(f"  Kept         : {len(raw_poses)}")
-if raw_poses:
-    zs = [p[3] for p in raw_poses]
-    print(f"  Z world range: {min(zs):.4f} → {max(zs):.4f} m")
-    print(f"\n  First 5 world-frame poses (ts  tx  ty  tz):")
-    for p in raw_poses[:5]:
-        print(f"    {p[0]:.3f}  {p[1]:+.4f}  {p[2]:+.4f}  {p[3]:+.4f}")
-print(f"{'─'*55}\n")
+    sock.close()
+    ctx.term()
 
-with open(OUT_DIR / "trajectory.txt", "w") as f:
-    f.write("# timestamp tx ty tz qx qy qz qw\n")
-    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
-        f.write(f"{fi:.6f} {tx:.9f} {ty:.9f} {tz:.9f} {qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
 
-with open(OUT_DIR / "est_tum.txt", "w") as f:
-    f.write("# timestamp tx ty tz qx qy qz qw\n")
-    for (fi, tx, ty, tz, qx, qy, qz, qw) in raw_poses:
-        # fi is the raw timestamp from frame_trajectory.txt, already in seconds
-        # (frame_index / 30).  Do NOT divide by FPS again.
-        f.write(f"{fi:.6f} {tx:.9f} {ty:.9f} {tz:.9f} "
-                f"{qx:.9f} {qy:.9f} {qz:.9f} {qw:.9f}\n")
+# ── Open3D geometry helpers ────────────────────────────────────────────────────
+def _build_lineset(lines: list) -> o3d.geometry.LineSet:
+    import matplotlib.cm as cm
+    ls = o3d.geometry.LineSet()
+    if not lines:
+        return ls
 
-with open(OUT_DIR / "gt_tum.txt", "w") as f:
-    f.write("# timestamp tx ty tz qx qy qz qw\n")
-    # Replica traj.txt: one 4×4 camera-to-world matrix per line (16 space-separated floats),
-    # one entry per frame in sequence order (no timestamp column).
-    with open(TRAJ_DIR / "traj.txt") as tf:
-        for fi, line in enumerate(tf):
-            vals = list(map(float, line.split()))
-            if len(vals) < 16:
-                continue
-            T_wc = np.array(vals[:16]).reshape(4, 4)
-            R_wc = T_wc[:3, :3]
-            t_wc = T_wc[:3, 3]
-            q_wc = Rotation.from_matrix(R_wc).as_quat()
-            f.write(f"{fi/FPS:.6f} {t_wc[0]:.9f} {t_wc[1]:.9f} {t_wc[2]:.9f} "
-                    f"{q_wc[0]:.9f} {q_wc[1]:.9f} {q_wc[2]:.9f} {q_wc[3]:.9f}\n")
+    obs = np.array([seg.get("num_obs", 1) for seg in lines], dtype=float)
+    obs_range = max(obs.ptp(), 1.0)
+    cmap = cm.plasma
 
-with open(MAP_DB, "rb") as f:
-    db = msgpack.unpack(f, raw=False)
+    pts, idx, colors = [], [], []
+    for i, seg in enumerate(lines):
+        sp = np.array(seg["sp"], dtype=float)
+        ep = np.array(seg["ep"], dtype=float)
+        if np.linalg.norm(ep - sp) < 0.01:
+            continue
+        base = len(pts)
+        pts.extend([sp, ep])
+        idx.append([base, base + 1])
+        c = np.array(cmap((obs[i] - obs.min()) / obs_range)[:3])
+        colors.extend([c, c])
 
-pts = [lm["pos_w"] for lm in db["landmarks"].values()]
-with open(OUT_DIR / "trajectory_points.ply", "w") as f:
-    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(pts)}\n"
-            "property float x\nproperty float y\nproperty float z\nend_header\n")
-    for p in pts: f.write(f"{p[0]:.7f} {p[1]:.7f} {p[2]:.7f}\n")
+    if pts:
+        ls.points = o3d.utility.Vector3dVector(np.array(pts))
+        ls.lines  = o3d.utility.Vector2iVector(np.array(idx))
+        ls.colors = o3d.utility.Vector3dVector(np.array(colors))
+    return ls
 
-lines_raw = [lm["pos_w"] for lm in db["landmarks_line"].values()]
-verts, edges = [], []
-for seg in lines_raw:
-    i = len(verts); verts += [seg[:3], seg[3:6]]; edges.append((i, i+1))
-with open(OUT_DIR / "trajectory_lines.ply", "w") as f:
-    f.write(f"ply\nformat ascii 1.0\nelement vertex {len(verts)}\n"
-            "property float x\nproperty float y\nproperty float z\n"
-            f"element edge {len(edges)}\nproperty int vertex1\nproperty int vertex2\nend_header\n")
-    for v in verts: f.write(f"{v[0]:.7f} {v[1]:.7f} {v[2]:.7f}\n")
-    for e in edges: f.write(f"{e[0]} {e[1]}\n")
 
-with open(OUT_DIR / "est_tum.txt") as f:
-    est_rows = [l.split() for l in f if not l.startswith("#") and l.strip()]
-with open(OUT_DIR / "gt_tum.txt") as f:
-    gt_rows  = [l.split() for l in f if not l.startswith("#") and l.strip()]
+def _build_factor_graph(keyframes: list, edges: list, loops: list):
+    """Return (graph LineSet, loop LineSet, cam sphere TriangleMesh)."""
+    if not keyframes:
+        return o3d.geometry.LineSet(), o3d.geometry.LineSet()
 
-est_ts = [float(r[0]) for r in est_rows]
-gt_ts  = [float(r[0]) for r in gt_rows]
+    # Build id → position index map
+    id2idx = {}
+    pts = []
+    for kf in keyframes:
+        id2idx[kf["id"]] = len(pts)
+        pts.append(np.array(kf["pos"], dtype=float))
+    pts = np.array(pts)
 
-print(f"EST  timestamps: {min(est_ts):.3f} → {max(est_ts):.3f}  ({len(est_ts)} poses)")
-print(f"GT   timestamps: {min(gt_ts):.3f}  → {max(gt_ts):.3f}   ({len(gt_ts)} poses)")
-overlap = sum(1 for t in est_ts if min(gt_ts) <= t <= max(gt_ts))
-print(f"Overlapping:     {overlap}/{len(est_ts)} est poses within GT range")
+    # Spanning-tree edges — blue
+    graph_ls = o3d.geometry.LineSet()
+    if edges:
+        valid = [(id2idx[a], id2idx[b])
+                 for a, b in edges
+                 if a in id2idx and b in id2idx]
+        if valid:
+            graph_ls.points = o3d.utility.Vector3dVector(pts)
+            graph_ls.lines  = o3d.utility.Vector2iVector(np.array(valid))
+            graph_ls.paint_uniform_color([0.2, 0.5, 1.0])
 
-# ── Side-by-side pose comparison ──────────────────────────────────────────────
-import bisect
-print(f"\n{'─'*70}")
-print(f"{'Timestamp':>10}  {'EST tx':>8} {'EST ty':>8} {'EST tz':>8}  "
-      f"{'GT tx':>8} {'GT ty':>8} {'GT tz':>8}")
-print(f"{'─'*70}")
-for r in est_rows[::max(1, len(est_rows)//10)][:10]:
-    ts_e = float(r[0])
-    # find nearest GT by timestamp
-    j = bisect.bisect_left(gt_ts, ts_e)
-    j = max(0, min(j, len(gt_ts)-1))
-    g = gt_rows[j]
-    print(f"  {ts_e:8.3f}  {float(r[1]):+8.4f} {float(r[2]):+8.4f} {float(r[3]):+8.4f}"
-          f"  {float(g[1]):+8.4f} {float(g[2]):+8.4f} {float(g[3]):+8.4f}")
-print(f"{'─'*70}")
+    # Loop-closure edges — orange
+    loop_ls = o3d.geometry.LineSet()
+    if loops:
+        valid_l = [(id2idx[a], id2idx[b])
+                   for a, b in loops
+                   if a in id2idx and b in id2idx]
+        if valid_l:
+            loop_ls.points = o3d.utility.Vector3dVector(pts)
+            loop_ls.lines  = o3d.utility.Vector2iVector(np.array(valid_l))
+            loop_ls.paint_uniform_color([1.0, 0.55, 0.1])
+
+    return graph_ls, loop_ls
+
+
+def _cam_sphere(pos, radius=0.05):
+    sphere = o3d.geometry.TriangleMesh.create_sphere(radius=radius, resolution=8)
+    sphere.translate(pos)
+    sphere.paint_uniform_color([0.1, 0.9, 0.2])
+    sphere.compute_vertex_normals()
+    return sphere
+
+
+# ── RGB frame display thread ───────────────────────────────────────────────────
+def rgb_display_thread(staging_dir: Path, entries: list, slam_start: float, fps: float):
+    """Show the RGB frame corresponding to the current SLAM time in an OpenCV window."""
+    win = "RGB feed"
+    cv2.namedWindow(win, cv2.WINDOW_NORMAL)
+    cv2.resizeWindow(win, 640, 360)
+
+    n = len(entries)
+    while not _stop.is_set():
+        elapsed = time.time() - slam_start
+        idx = min(int(elapsed * fps), n - 1)
+        _, rel_path = entries[idx]
+
+        img_path = str(TUM_DIR.resolve() / rel_path)
+        frame = cv2.imread(img_path)
+        if frame is not None:
+            # Overlay frame counter
+            cv2.putText(frame, f"frame {idx}/{n-1}", (10, 28),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
+            cv2.imshow(win, frame)
+
+        key = cv2.waitKey(max(1, int(1000 / fps)))
+        if key == ord('q') or _stop.is_set():
+            break
+
+
+# ── Main ───────────────────────────────────────────────────────────────────────
+def main():
+    staging_dir, entries = ensure_dataset(TUM_DIR, FPS)
+
+    slam_proc   = run_slam_subprocess(staging_dir, CONFIG, MAP_DB, ZMQ_BIND, ZMQ_INTERVAL)
+    slam_start  = time.time()
+
+    recv_thread = threading.Thread(target=zmq_recv_thread, args=(ZMQ_ENDPOINT,), daemon=True)
+    recv_thread.start()
+
+    rgb_thread = threading.Thread(target=rgb_display_thread,
+                                   args=(staging_dir, entries, slam_start, FPS),
+                                   daemon=True)
+    rgb_thread.start()
+
+    # ── Open3D window ──────────────────────────────────────────────
+    vis = o3d.visualization.Visualizer()
+    vis.create_window(window_name="Line map + Factor graph  (Q to quit)",
+                      width=1400, height=900)
+    ro = vis.get_render_option()
+    ro.background_color = np.array([0.08, 0.08, 0.08])
+    ro.line_width        = 2.5
+    ro.point_size        = 4.0
+
+    coord = o3d.geometry.TriangleMesh.create_coordinate_frame(size=0.3)
+    vis.add_geometry(coord)
+
+    # Placeholder geometries updated in-place each tick
+    ls_lines   = o3d.geometry.LineSet()   # line landmarks
+    ls_graph   = o3d.geometry.LineSet()   # spanning-tree edges
+    ls_loops   = o3d.geometry.LineSet()   # loop-closure edges
+    vis.add_geometry(ls_lines)
+    vis.add_geometry(ls_graph)
+    vis.add_geometry(ls_loops)
+
+    # Camera marker — replaced each update (sphere can't be updated in place easily)
+    cam_sphere_geom = [None]
+
+    def _update_geom(geom, new_geom):
+        geom.points = new_geom.points
+        geom.lines  = new_geom.lines
+        geom.colors = new_geom.colors
+        vis.update_geometry(geom)
+
+    first_update   = True
+    slam_done      = False
+
+    print("\n[viewer] open")
+    print("  plasma   = line landmarks (bright = many observations)")
+    print("  blue     = factor graph (spanning tree)")
+    print("  orange   = loop-closure edges")
+    print("  green    = current camera position")
+    print("  OpenCV   = live RGB feed\n")
+
+    while True:
+        if _new_data.is_set():
+            _new_data.clear()
+            with _lock:
+                snap = dict(_payload)
+
+            lines     = snap.get("lines",     [])
+            keyframes = snap.get("keyframes", [])
+            edges     = snap.get("edges",     [])
+            loops     = snap.get("loops",     [])
+            cam_pos   = snap.get("cam_pos",   None)
+
+            # Update line map
+            _update_geom(ls_lines, _build_lineset(lines))
+
+            # Update factor graph
+            new_graph, new_loops = _build_factor_graph(keyframes, edges, loops)
+            _update_geom(ls_graph, new_graph)
+            _update_geom(ls_loops, new_loops)
+
+            # Update camera sphere
+            if cam_pos is not None:
+                new_sphere = _cam_sphere(np.array(cam_pos, dtype=float))
+                if cam_sphere_geom[0] is not None:
+                    vis.remove_geometry(cam_sphere_geom[0], reset_bounding_box=False)
+                cam_sphere_geom[0] = new_sphere
+                vis.add_geometry(new_sphere, reset_bounding_box=False)
+
+            if first_update and lines:
+                vis.reset_view_point(True)
+                first_update = False
+
+            print(f"[viewer] {len(lines)} lines  {len(keyframes)} KFs  "
+                  f"{len(edges)} edges  {len(loops)} loops")
+
+        if not vis.poll_events():
+            print("[viewer] window closed")
+            break
+        vis.update_renderer()
+
+        if not slam_done and slam_proc.poll() is not None:
+            slam_done = True
+            for line in slam_proc.stdout:
+                if any(k in line for k in ["median", "mean", "keyframe", "landmark"]):
+                    print("[slam]", line.rstrip())
+            print("[slam] finished — keeping viewer open (Q to quit)")
+
+        time.sleep(1 / 30)
+
+    _stop.set()
+    if slam_proc.poll() is None:
+        slam_proc.terminate()
+
+    # Let the RGB thread finish before we destroy OpenCV/Open3D contexts
+    rgb_thread.join(timeout=2.0)
+
+    # Save final line map
+    with _lock:
+        snap = dict(_payload)
+    final_lines = snap.get("lines", [])
+    if final_lines:
+        sp = np.array([s["sp"] for s in final_lines], dtype=np.float32)
+        ep = np.array([s["ep"] for s in final_lines], dtype=np.float32)
+        out = f"slam_lines_{TUM_DIR.stem}.npy"
+        np.save(out, {"sp": sp, "ep": ep}, allow_pickle=True)
+        print(f"[save] {len(final_lines)} lines → {out}")
+    else:
+        print("[warn] no SLAM lines received")
+
+    cv2.destroyAllWindows()
+    vis.destroy_window()
+
+
+if __name__ == "__main__":
+    main()

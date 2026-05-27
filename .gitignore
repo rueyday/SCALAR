@@ -1,152 +1,32 @@
-### Thirdparty — exclude build artifacts and large vocab files ###
-Thirdparty/*/build/
-Thirdparty/*/lib/
-Thirdparty/*/3rdparty/*/build/
-Thirdparty/pl-slam/vocabulary/mapir_*.yml
-Thirdparty/pl-slam/vocabulary/voc.tar.gz
-external_pl_slam/
-*results*/
-
-### General ###
 .DS_Store
-Thumbs.db
-
-### Backup files ###
-*.bak
-*.tmp
-*.swp
-*.swo
-*~
-
-### Compiled files ###
-*.o
-*.so
-*.a
-*.out
-*.exe
-
-### Build directories ###
-build/
-Build/
-dist/
-Debug/
-Release/
-collected_data
-CMakeFiles/
-CMakeCache.txt
-Makefile
-*.dSYM/
-
-### Python ###
 __pycache__/
-*.pyc
-*.pyo
-*.egg-info
 
-### C++ ###
-*.obj
-*.dll
-*.lib
+test_data/
+*finetune/
+.claude/
 
-### Visual Studio Code ###
-.vscode/
+frame_trajectory.txt
+keyframe_trajectory.txt
+track_times.txt
+*_frame_traj*.txt
+*_trajectory.txt
+est_tum.txt
 
-### MacOS ###
-.DS_Store
+### Generated data / caches ###
+*.db
+*.npy
+*.ply
+line_cloud_cache/
+line_cloud_cache_gt/
+line_cloud_seq01*
+slam_lines_seq01*
+seq02_lines_*.npy
+dataset/
 
-### Node.js ###
-node_modules/
-npm-debug.log
+### Visualisation artefacts ###
+RenderOption_*.json
+trajectory_comparison.png
+*.png
 
-### ROS 2 ###
-install/
-log/
-build/
-
-### JetBrains (IntelliJ, CLion, etc.) ###
-.idea/
-
-### System Files ###
-Desktop.ini
-
-### Logs ###
-logs/
-*.log
-
-### Temporary files ###
-*.tmp
-*.cache
-
-### Archives ###
-*.zip
-*.tar.gz
-*.rar
-*.7z
-
-### Other Editors ###
-*.sublime-project
-*.sublime-workspace
-
-### Generated Files ###
-doxygen-docs/
-
-### Temporary Dev Files ###
-*.orig
-*.rej
-
-### Anaconda ###
-env/
-.conda/
-*.ipynb_checkpoints/
-
-### Matlab ###
-*.mex*
-
-### Coverage ###
-.coverage
-coverage/
-
-### Linux ###
-*.lock
-
-### Temporary build files ###
-*.cmake
-CMakeLists.txt.user
-
-### Python environments ###
-.env/
-.venv/
-
-### Rust ###
-target/
-Cargo.lock
-
-### Go ###
-bin/
-
-### Java ###
-*.class
-*.jar
-*.war
-*.ear
-
-### Temporary Dev Files ###
-*.bak
-*.tmp
-*.swp
-*.swo
-
-### LaTeX ###
-*.aux
-*.log
-*.toc
-*.synctex.gz
-
-### VS Code Extensions ###
-.history/
-
-### Emacs ###
-*~
-
-### Gedit ###
-*.gedit-swp
+### Python notebooks ###
+*.ipynb
