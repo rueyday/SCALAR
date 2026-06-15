@@ -52,6 +52,100 @@ naturally, making it a principled inlier metric for RANSAC.
 
 ---
 
+## Results — 7-Scenes (monocular RGB, all sequences)
+
+All 18 sequences across chess, fire, office, and stairs run with monocular SLAM
+(`run_tum_rgbd_slam_with_line` + `7scenes_mono.yaml`). No depth used. Line
+detection uses LSD with collinear fragment merging.
+
+### Bug fix: line culling threshold in monocular mode
+
+`local_map_cleaner.cc` had `num_obs_thr = 3` (hardcoded) for 3D line landmarks,
+while point landmarks correctly use `is_monocular_ ? 2 : 3`. In mono mode this
+over-culled lines by ~30-40%. Fixed to mirror the point landmark logic.
+
+### Results
+
+| Scene / Seq | Keyframes | Line Landmarks |
+|-------------|-----------|----------------|
+| chess/seq01 | 49 | 664 |
+| chess/seq02 | 45 | 592 |
+| chess/seq03 | 46 | 413 |
+| chess/seq04 | 49 | 445 |
+| fire/seq01 | 49 | 592 |
+| fire/seq02 | 40 | 608 |
+| fire/seq03 | 58 | 715 |
+| fire/seq04 | 62 | 694 |
+| office/seq01 | 71 | 755 |
+| office/seq02 | 90 | 881 |
+| office/seq03 | 74 | 771 |
+| office/seq04 | 82 | 1028 |
+| stairs/seq01 | 55 | 161 |
+| stairs/seq02 | 33 | 127 |
+| stairs/seq03 | 30 | 251 |
+| stairs/seq04 | 32 | 152 |
+| stairs/seq05 | 54 | 158 |
+| stairs/seq06 | 65 | 173 |
+
+**18/18 sequences succeed** (zero crashes). Stairs has fewer line landmarks than
+the other scenes because the repetitive step structure offers little structural
+edge variety and monocular triangulation struggles with mostly forward motion.
+Chess, fire, and office all produce dense structured line maps (400–1000 lines).
+
+Maps stored in `test_results/mono_all_scenes/`. View with:
+
+```bash
+/home/rueyday/miniconda3/envs/torch5090/bin/python view_line_cloud.py --single \
+  test_results/mono_all_scenes/chess_seq01.db \
+  test_results/mono_all_scenes/chess_seq02.db \
+  ...
+```
+
+### How to run mono SLAM on 7-Scenes
+
+```bash
+# Prepare test data (symlinks + rgb.txt) if not already done
+python prepare_test_data.py
+
+# Run a single sequence
+cd Structure-PLP-SLAM
+./build/run_tum_rgbd_slam_with_line \
+  -v orb_vocab/orb_vocab.dbow2 \
+  -c ../7scenes_mono.yaml \
+  -d ../test_data/7scenes/chess/seq01 \
+  --no-sleep --auto-term \
+  -p ../test_results/mono_all_scenes/chess_seq01.db
+```
+
+The binary dispatches on `Camera.setup` in the YAML — setting it to `"monocular"`
+enables mono tracking with line features. Depth images are never read.
+
+### Optional: DeepLSD for better line quality
+
+DeepLSD (Pautrat et al., CVPR 2023) produces longer, more complete lines than LSD.
+It is supported via a ZMQ server — the SLAM C++ client connects to it automatically
+when `DEEPLSD_SERVER` is set.
+
+```bash
+# Start the server (requires weights/deeplsd_md.tar)
+python deeplsd_server.py --port 5599 --ckpt weights/deeplsd_md.tar &
+
+# Run SLAM with DeepLSD online
+DEEPLSD_SERVER=tcp://localhost:5599 \
+./build/run_tum_rgbd_slam_with_line \
+  -v orb_vocab/orb_vocab.dbow2 \
+  -c ../7scenes_mono.yaml \
+  -d ../test_data/7scenes/chess/seq01 \
+  --no-sleep --auto-term -p output.db
+
+# Or use the convenience wrapper
+./run_deeplsd_slam.sh ../7scenes_mono.yaml ../test_data/7scenes/chess/seq01 output.db
+```
+
+Without `DEEPLSD_SERVER` set, the system falls back to LSD automatically.
+
+---
+
 ## Results — Replica room0 (monocular)
 
 ### Full sequence (frames 0–1999)
@@ -221,20 +315,33 @@ python eval_checkpoint.py \
 ```
 line_slam.py                    Run SLAM + convert trajectory + Open3D interactive viewer
 line_slam_realtime.py           Real-time Open3D viewer: SLAM + ZMQ line-cloud subscriber
-prepare_test_sequences.py       Slice a long sequence into sub-sequences with GT
-prepare_7scenes.py              Convert 7-Scenes sequences to TUM format, run SLAM
+prepare_test_data.py            Build test_data/ tree (symlinks + rgb.txt) from raw 7-Scenes/Replica
 visualize_seq_interactive.py    Plotly HTML interactive viewer (line map + trajectories)
+view_line_cloud.py              Open3D viewer for one or more .db map files
 
 register_net.py                 Register two .db maps using ScalePluckerNet + L2 RANSAC SIM(3)
 visualize_registration_single.py  Single interactive Open3D window: pre + post registration
 
-7scenes.yaml                    Camera config for 7-Scenes Kinect (fx=fy=525, 640×480)
+deeplsd_server.py               ZMQ REP server: receives grayscale frames, returns DeepLSD lines
+precompute_deeplsd.py           Batch pre-compute DeepLSD lines for a sequence (offline mode)
+
+7scenes_mono.yaml               Camera config for 7-Scenes monocular (fx=fy=525, 640×480)
+7Scenes_rgbd.yaml               Camera config for 7-Scenes RGB-D (same intrinsics + depth scale)
 replica_mono.yaml               Camera config for Replica (monocular, 1200×680)
-replica_room0.yaml              Camera config for Replica (RGBD, reference)
 
 test_data/
-  seq01/   frames 0–950   rgb/ + rgb.txt + gt_tum.txt
-  seq02/   frames 1050–1999  rgb/ + rgb.txt + gt_tum.txt
+  7scenes/
+    chess/    seq01–04   color/ + rgb.txt + depth.txt + gt_tum.txt
+    fire/     seq01–04
+    office/   seq01–04
+    stairs/   seq01–06
+  (Replica sequences not committed; built on-the-fly by prepare_test_data.py)
+
+test_results/
+  mono_all_scenes/   18 × .db maps from the 7-Scenes monocular run
+
+weights/
+  deeplsd_md.tar     DeepLSD model weights (download separately)
 
 ScalePluckerNet/
   train_slam_maps.py            Training script (v16)
@@ -245,10 +352,15 @@ ScalePluckerNet/
   output/slam_map/              Training checkpoints per version
 ```
 
-Third-party code (not modified):
+Third-party code (modified forks):
 ```
-Structure-PLP-SLAM/    OpenVSLAM-based monocular line+point SLAM
-ScalePluckerNet/PlueckerNet/   Original PluckerNet GNN architecture
+Structure-PLP-SLAM/    OpenVSLAM-based monocular/RGBD line+point SLAM
+  src/PLPSLAM/feature/line_extractor.cc   LSD + DeepLSD (ZMQ or file-cache) + collinear merge
+  src/PLPSLAM/module/local_map_cleaner.cc  Line culling: mono uses num_obs_thr=2 (was always 3)
+  src/PLPSLAM/data/frame.cc               Bounds clamping for DeepLSD border endpoints
+  run_deeplsd_slam.sh                      Launcher: starts DeepLSD server then runs SLAM
+
+ScalePluckerNet/PlueckerNet/   Original PluckerNet GNN architecture (unmodified)
 ```
 
 ---
@@ -313,29 +425,38 @@ Structure-PLP-SLAM expects:
 
 ### Step 2 — Write a camera YAML
 
-Copy `replica_mono.yaml` and set your camera's intrinsics.
-For RGBD mode also add:
+Copy `7scenes_mono.yaml` and set your camera's intrinsics. The `Camera.setup`
+key controls the mode:
+
+- `"monocular"` — RGB only, no depth required
+- `"RGBD"` — requires `depth/` images and `depth.txt`; also add:
 
 ```yaml
-depthmap_factor: 6553.5     # pixel_value / depthmap_factor = metres
-depth_threshold: 10.0
+depthmap_factor: 1000.0     # pixel_value / depthmap_factor = metres
+depth_threshold: 40.0
 ```
 
-For 7-Scenes Kinect use `7scenes.yaml` (fx=fy=525, cx=319.5, cy=239.5,
-depthmap_factor=1000.0).
+For 7-Scenes Kinect: fx=fy=525, cx=319.5, cy=239.5 (already in `7scenes_mono.yaml`).
 
 ### Step 3 — Run Structure-PLP-SLAM
 
+The binary `run_tum_rgbd_slam_with_line` handles both monocular and RGBD —
+it dispatches on `Camera.setup` in the YAML.
+
 ```bash
 cd Structure-PLP-SLAM
-xvfb-run -a ./build/run_tum_rgbd_slam_with_line \
+./build/run_tum_rgbd_slam_with_line \
   -v orb_vocab/orb_vocab.dbow2 \
   -d /path/to/dataset \
   -c /path/to/camera.yaml \
-  --no-sleep --auto-term --eval-log \
+  --no-sleep --auto-term \
   -p my_map.db \
   2>&1 | tee my_run.log
 ```
+
+**Note for monocular:** the dataset directory still needs a `depth.txt` file
+(even if unused) due to the TUM sequence loader. If your sequence has no depth,
+copy `rgb.txt` to `depth.txt` — the depth file is never opened in mono mode.
 
 ### Step 4 — Register two maps
 
@@ -378,3 +499,5 @@ Transform source line `L₁` by the candidate SIM(3) and compute the L2 residual
 
 Only scale is applied (`p_metric = s̄ · p_slam`) because R/t from ~12 inliers
 carry ~10° rotation noise that degrades an already accurate trajectory shape.
+Note:
+I like 7 scene 1 and 5
