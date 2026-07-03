@@ -7,19 +7,14 @@
 #   Step 2  RGB-D SLAM on SEQ01               → seq01_metric.db
 #   Step 3  Mono SLAM on SEQ02                → seq02_map.db
 #   Step 4  ScalePluckerNet SIM3 registration  → scale + rotation + translation
-#   Step 5  Open3D visualisation of aligned maps
 #
 # Usage:
-#   bash run_pipeline.sh [SEQ01_DIR [SEQ02_DIR]]
+#   bash run_pipeline.sh [--dataset replica|7scenes] [--out_dir DIR] SEQ01_DIR SEQ02_DIR
 #
-#   SEQ01_DIR  TUM-format dir with rgb/ + rgb.txt  (metric reference, RGB-D via DA3)
-#              Default: test_data/seq01
-#   SEQ02_DIR  TUM-format dir with rgb/ + rgb.txt  (monocular, unknown scale)
-#              Default: test_data/seq02
-#
-# Prerequisites:
-#   conda activate depth_anything
-#   Structure-PLP-SLAM already built in Structure-PLP-SLAM/build/
+#   --dataset   Camera preset: replica (default) or 7scenes
+#   --out_dir   Directory to write map .db files (default: parent of SEQ01_DIR)
+#   SEQ01_DIR   TUM-format dir: rgb/ (or color/) + rgb.txt  (metric reference via DA3)
+#   SEQ02_DIR   TUM-format dir: rgb/ (or color/) + rgb.txt  (monocular, unknown scale)
 
 set -e
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -27,18 +22,47 @@ PYTHON=/home/rueyday/miniconda3/envs/depth_anything/bin/python
 SLAM_BUILD="$REPO/Structure-PLP-SLAM/build"
 SLAM_DIR="$REPO/Structure-PLP-SLAM"
 VOCAB="$SLAM_DIR/orb_vocab/orb_vocab.dbow2"
-CFG_RGBD="$SLAM_DIR/example/replica/Replica_rgbd.yaml"
-CFG_MONO="$SLAM_DIR/example/replica/Replica_mono.yaml"
-CKPT="$REPO/ScalePluckerNet/output/slam_map/2026-05-20-slam-maps-v14/best_val_checkpoint.pth"
+# Override with:  CKPT=/path/to/checkpoint.pth bash run_pipeline.sh ...
+CKPT="${CKPT:-$REPO/ScalePluckerNet/output/synthetic/synthetic-v3/best_val_checkpoint.pth}"
 
-SEQ01="${1:-$REPO/test_data/seq01}"
-SEQ02="${2:-$REPO/test_data/seq02}"
-MAP_SEQ01="$REPO/seq01_metric.db"
-MAP_SEQ02="$REPO/Structure-PLP-SLAM/seq02_map.db"
+# ── Parse arguments ───────────────────────────────────────────────────────────
+DATASET="replica"
+OUT_DIR=""
+
+while [[ "$1" == --* ]]; do
+    case "$1" in
+        --dataset) DATASET="$2"; shift 2 ;;
+        --out_dir) OUT_DIR="$2";  shift 2 ;;
+        *) echo "Unknown option: $1"; exit 1 ;;
+    esac
+done
+
+SEQ01="$(realpath "${1:?SEQ01_DIR required}")"
+SEQ02="$(realpath "${2:?SEQ02_DIR required}")"
+
+if [ -z "$OUT_DIR" ]; then
+    OUT_DIR="$(dirname "$SEQ01")"
+fi
+
+# ── Select SLAM configs by dataset ────────────────────────────────────────────
+if [ "$DATASET" = "7scenes" ]; then
+    CFG_RGBD="$SLAM_DIR/example/tum_rgbd/7Scenes_rgbd.yaml"
+    CFG_MONO="$REPO/configs/7scenes_mono.yaml"
+else
+    CFG_RGBD="$SLAM_DIR/example/replica/Replica_rgbd.yaml"
+    CFG_MONO="$REPO/configs/replica_mono.yaml"
+fi
+
+MAP_SEQ01="$OUT_DIR/seq01_metric.db"
+MAP_SEQ02="$OUT_DIR/seq02_map.db"
 
 echo "============================================================"
-echo " SEQ01 (metric ref) : $SEQ01"
-echo " SEQ02 (monocular)  : $SEQ02"
+echo " Dataset           : $DATASET"
+echo " SEQ01 (metric ref): $SEQ01"
+echo " SEQ02 (monocular) : $SEQ02"
+echo " Output dir        : $OUT_DIR"
+echo " RGBD config       : $CFG_RGBD"
+echo " Mono config       : $CFG_MONO"
 echo "============================================================"
 
 # ── Step 1: DA3 metric depth for seq01 ────────────────────────────────────────
@@ -46,24 +70,38 @@ echo ""
 echo "[ Step 1 ] Export DA3 metric depth for seq01"
 echo "------------------------------------------------------------"
 cd "$REPO"
-$PYTHON export_da3_depth.py --seq "$SEQ01"
+$PYTHON tools/export_da3_depth.py --seq "$SEQ01" --dataset "$DATASET"
 
 # ── Step 2: RGB-D SLAM on seq01 ───────────────────────────────────────────────
-echo ""
-echo "[ Step 2 ] RGB-D SLAM on seq01 → $MAP_SEQ01"
-echo "------------------------------------------------------------"
-cd "$SLAM_DIR"
-"$SLAM_BUILD/run_tum_rgbd_slam_with_line" \
-    -v "$VOCAB" \
-    -c "$CFG_RGBD" \
-    -d "$SEQ01" \
-    --no-sleep \
-    --auto-term \
-    --eval-log \
-    -p "$MAP_SEQ01"
-rm -f frame_trajectory.txt keyframe_trajectory.txt track_times.txt
+if [ -f "$MAP_SEQ01" ]; then
+    echo ""
+    echo "[ Step 2 ] Skipping RGB-D SLAM — $MAP_SEQ01 already exists"
+else
+    echo ""
+    echo "[ Step 2 ] RGB-D SLAM on seq01 → $MAP_SEQ01"
+    echo "------------------------------------------------------------"
+    cd "$SLAM_DIR"
+    "$SLAM_BUILD/run_tum_rgbd_slam_with_line" \
+        -v "$VOCAB" \
+        -c "$CFG_RGBD" \
+        -d "$SEQ01" \
+        --no-sleep \
+        --auto-term \
+        --eval-log \
+        -p "$MAP_SEQ01"
+    rm -f frame_trajectory.txt keyframe_trajectory.txt track_times.txt
+fi
 
 # ── Step 3: Mono SLAM on seq02 ────────────────────────────────────────────────
+# tum_rgbd_sequence always reads depth.txt even in mono mode; generate a dummy
+# one (same timestamps, same image paths) so the parser doesn't crash.
+if [ ! -f "$SEQ02/depth.txt" ]; then
+    echo "[ Step 3 ] Generating dummy depth.txt for seq02 (mono mode needs it)"
+    grep -v '^#' "$SEQ02/rgb.txt" | grep -v '^$' \
+        | awk '{print $1, $2}' > "$SEQ02/depth.txt"
+    sed -i '1s/^/# depth images\n# timestamp filename\n#\n/' "$SEQ02/depth.txt"
+fi
+
 echo ""
 echo "[ Step 3 ] Mono SLAM on seq02 → $MAP_SEQ02"
 echo "------------------------------------------------------------"
@@ -89,16 +127,6 @@ $PYTHON ScalePluckerNet/register.py \
     --n_runs 30 \
     --n_iter 2000 \
     --topk 200
-
-# ── Step 5: Visualise aligned maps ────────────────────────────────────────────
-echo ""
-echo "[ Step 5 ] Opening registration visualisation (close window to exit)"
-echo "------------------------------------------------------------"
-DISPLAY="${DISPLAY:-:1}" $PYTHON visualize_registration_single.py \
-    --checkpoint "$CKPT" \
-    --topk 200 \
-    --n_runs 30 \
-    --n_iter 2000
 
 echo ""
 echo "============================================================"

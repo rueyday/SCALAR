@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """
 visualize_registration_single.py
 =================================
@@ -20,18 +19,18 @@ import msgpack
 import open3d as o3d
 from scipy.spatial.transform import Rotation
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPN  = os.path.join(ROOT, "ScalePluckerNet")
 sys.path.insert(0, os.path.join(SPN, "PlueckerNet"))
 sys.path.insert(0, SPN)
 
-from sim3.ransac import run_ransac_sim3
+from lib.ransac_grassmannian import ransac_sim3
 from lib.utils import load_model
 from easydict import EasyDict as edict
 from config import get_config
 
 DEFAULT_CKPT = os.path.join(
-    SPN, "output", "slam_map", "2026-05-20-slam-maps-v14", "best_val_checkpoint.pth"
+    SPN, "output", "synthetic", "synthetic-v3", "best_val_checkpoint.pth"
 )
 DB_METRIC = os.path.join(ROOT, "seq01_metric.db")
 DB_MONO   = os.path.join(ROOT, "Structure-PLP-SLAM", "seq02_map.db")
@@ -53,7 +52,7 @@ def load_plucker(db_path):
         if ln < 0.01:
             continue
         d = diff / ln
-        m = np.cross(p1, d)
+        m = np.cross((p1 + p2) * 0.5, d)
         pool.append(np.concatenate([m, d]))
     return np.array(pool, np.float32), data
 
@@ -107,17 +106,21 @@ def apply_sim3_to_lineset(ls_pts_raw, s, R, t):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--checkpoint", default=DEFAULT_CKPT)
-    ap.add_argument("--topk",      type=int, default=200)
-    ap.add_argument("--n_iter",    type=int, default=2000)
-    ap.add_argument("--n_runs",    type=int, default=20)
-    ap.add_argument("--threshold", type=float, default=0.3)
+    ap.add_argument("--db_metric",  default=DB_METRIC, help="RGB-D metric map .db")
+    ap.add_argument("--db_mono",    default=DB_MONO,   help="Monocular map .db")
+    ap.add_argument("--gt_scale",   type=float, default=None, help="GT scale (optional)")
+    ap.add_argument("--title",      default="", help="Window title prefix")
+    ap.add_argument("--topk",            type=int,   default=200)
+    ap.add_argument("--n_iter",          type=int,   default=2000)
+    ap.add_argument("--n_runs",          type=int,   default=20)
+    ap.add_argument("--threshold",       type=float, default=0.3)
     args = ap.parse_args()
 
     device = torch.device("cuda", 0) if torch.cuda.is_available() else torch.device("cpu")
 
     # ── Load maps ─────────────────────────────────────────────────────────────
-    p_metric, db_metric = load_plucker(DB_METRIC)
-    p_mono,   db_mono   = load_plucker(DB_MONO)
+    p_metric, db_metric = load_plucker(args.db_metric)
+    p_mono,   db_mono   = load_plucker(args.db_mono)
     print(f"seq01 metric: {len(p_metric)} lines")
     print(f"seq02 mono:   {len(p_mono)} lines")
 
@@ -137,8 +140,15 @@ def main():
     model.load_state_dict(sd, strict=False)
     model.eval()
 
-    t1 = torch.from_numpy(p_mono[None]).to(device)
-    t2 = torch.from_numpy(p_metric[None]).to(device)
+    # Normalise both clouds by the query (mono) moment std — matches training
+    # (same convention as tools/eval_all_scenes.py).
+    std2 = float(p_mono[:, :3].std()) + 1e-6
+    def _norm_moments(p):
+        n = p.copy(); n[:, :3] /= std2
+        return n
+
+    t1 = torch.from_numpy(_norm_moments(p_mono)[None]).to(device)
+    t2 = torch.from_numpy(_norm_moments(p_metric)[None]).to(device)
     with torch.no_grad():
         prob_matrix, _, _ = model(t1, t2)
 
@@ -152,17 +162,22 @@ def main():
 
     # ── RANSAC SIM3 ───────────────────────────────────────────────────────────
     best_ic, best_s, best_R, best_t = -1, None, None, None
-    for _ in range(args.n_runs):
-        s, R, t, ic, _ = run_ransac_sim3(pl1, pl2,
-                                          max_iterations=args.n_iter,
-                                          inlier_threshold=args.threshold)
-        if ic > best_ic and s is not None and s > 0:
+    for run_i in range(args.n_runs):
+        R, t, s, _mask, ic = ransac_sim3(pl1, pl2,
+                                          n_iter=args.n_iter,
+                                          inlier_threshold=args.threshold,
+                                          seed=run_i)
+        if ic > best_ic and s > 0:
             best_ic, best_s, best_R, best_t = ic, s, R, t
 
-    GT_S = 2.7947
+    GT_S = args.gt_scale
+    err = None
     if best_s is not None:
-        err = abs(best_s - GT_S) / GT_S * 100
-        print(f"\nScale: {best_s:.4f}  (GT {GT_S}, err {err:.1f}%)")
+        if GT_S is not None:
+            err = abs(best_s - GT_S) / GT_S * 100
+            print(f"\nScale: {best_s:.4f}  (GT {GT_S}, err {err:.1f}%)")
+        else:
+            print(f"\nScale: {best_s:.4f}")
         print(f"Inliers: {best_ic}")
     else:
         print("RANSAC failed — showing pre-registration only")
@@ -179,7 +194,7 @@ def main():
     # Centre seq02 near seq01's centroid so pre-reg is visible alongside
     centre01 = pts01.mean(axis=0) if len(pts01) else np.zeros(3)
     centre02 = pts02.mean(axis=0) if len(pts02) else np.zeros(3)
-    offset = centre01 - centre02 + np.array([0, 0, -3.0])  # offset in Z so they don't overlap
+    offset = centre01 - centre02 + np.array([0, 0, -1.0])  # offset in Z so they don't overlap
     pts02_shifted = pts02 + offset
 
     ls02_pre.points = o3d.utility.Vector3dVector(pts02_shifted)
@@ -220,9 +235,17 @@ def main():
     print("  Blue   = seq01 RGB-D reference")
     print("  Red    = seq02 mono (pre-registration)")
     print("  Green  = seq02 mono (post-registration)")
+    prefix = f"{args.title}  " if args.title else ""
+    if best_s is not None:
+        scale_str = f"scale={best_s:.3f}"
+        if err is not None:
+            scale_str += f" ({err:.1f}% err)"
+        win_title = f"{prefix}Registration  {scale_str}  inliers={best_ic}"
+    else:
+        win_title = f"{prefix}Registration  FAILED"
     o3d.visualization.draw_geometries(
         geoms,
-        window_name=f"Registration  scale={best_s:.3f} ({err:.1f}% err)  inliers={best_ic}" if best_s else "Registration",
+        window_name=win_title,
         width=1400, height=800,
     )
 

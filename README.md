@@ -55,7 +55,7 @@ naturally, making it a principled inlier metric for RANSAC.
 ## Results — 7-Scenes (monocular RGB, all sequences)
 
 All 18 sequences across chess, fire, office, and stairs run with monocular SLAM
-(`run_tum_rgbd_slam_with_line` + `7scenes_mono.yaml`). No depth used. Line
+(`run_tum_rgbd_slam_with_line` + `configs/7scenes_mono.yaml`). No depth used. Line
 detection uses LSD with collinear fragment merging.
 
 ### Bug fix: line culling threshold in monocular mode
@@ -95,7 +95,7 @@ Chess, fire, and office all produce dense structured line maps (400–1000 lines
 Maps stored in `test_results/mono_all_scenes/`. View with:
 
 ```bash
-/home/rueyday/miniconda3/envs/torch5090/bin/python view_line_cloud.py --single \
+/home/rueyday/miniconda3/envs/torch5090/bin/python viz/view_line_cloud.py --single \
   test_results/mono_all_scenes/chess_seq01.db \
   test_results/mono_all_scenes/chess_seq02.db \
   ...
@@ -105,13 +105,13 @@ Maps stored in `test_results/mono_all_scenes/`. View with:
 
 ```bash
 # Prepare test data (symlinks + rgb.txt) if not already done
-python prepare_test_data.py
+python tools/prepare_test_data.py
 
 # Run a single sequence
 cd Structure-PLP-SLAM
 ./build/run_tum_rgbd_slam_with_line \
   -v orb_vocab/orb_vocab.dbow2 \
-  -c ../7scenes_mono.yaml \
+  -c ../configs/7scenes_mono.yaml \
   -d ../test_data/7scenes/chess/seq01 \
   --no-sleep --auto-term \
   -p ../test_results/mono_all_scenes/chess_seq01.db
@@ -128,18 +128,18 @@ when `DEEPLSD_SERVER` is set.
 
 ```bash
 # Start the server (requires weights/deeplsd_md.tar)
-python deeplsd_server.py --port 5599 --ckpt weights/deeplsd_md.tar &
+python tools/deeplsd_server.py --port 5599 --ckpt weights/deeplsd_md.tar &
 
 # Run SLAM with DeepLSD online
 DEEPLSD_SERVER=tcp://localhost:5599 \
 ./build/run_tum_rgbd_slam_with_line \
   -v orb_vocab/orb_vocab.dbow2 \
-  -c ../7scenes_mono.yaml \
+  -c ../configs/7scenes_mono.yaml \
   -d ../test_data/7scenes/chess/seq01 \
   --no-sleep --auto-term -p output.db
 
 # Or use the convenience wrapper
-./run_deeplsd_slam.sh ../7scenes_mono.yaml ../test_data/7scenes/chess/seq01 output.db
+./run_deeplsd_slam.sh ../configs/7scenes_mono.yaml ../test_data/7scenes/chess/seq01 output.db
 ```
 
 Without `DEEPLSD_SERVER` set, the system falls back to LSD automatically.
@@ -270,7 +270,7 @@ GT scale     : 2.7947
 
 **Run the interactive registration window:**
 ```bash
-DISPLAY=:1 python visualize_registration_single.py \
+DISPLAY=:1 python viz/visualize_registration_single.py \
     --checkpoint ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
     --n_runs 30
 ```
@@ -312,22 +312,40 @@ python eval_checkpoint.py \
 
 ## Repository Layout
 
+Two workflows: (1) build a **metric line map** from RGBD, RGB+DA3 depth, or
+LiDAR; (2) run **online RGB line SLAM** (Structure-PLP-SLAM mono) and register
+its scale-ambiguous map onto the metric map with ScalePluckerNet.
+
 ```
-line_slam.py                    Run SLAM + convert trajectory + Open3D interactive viewer
-line_slam_realtime.py           Real-time Open3D viewer: SLAM + ZMQ line-cloud subscriber
-prepare_test_data.py            Build test_data/ tree (symlinks + rgb.txt) from raw 7-Scenes/Replica
-visualize_seq_interactive.py    Plotly HTML interactive viewer (line map + trajectories)
-view_line_cloud.py              Open3D viewer for one or more .db map files
+run_pipeline.sh        Online pipeline: DA3 depth → RGBD SLAM (metric ref) →
+                       mono SLAM → ScalePluckerNet SIM(3) registration
+build_test_data.sh     Offline test-data builder: prep dirs → RGBD + mono SLAM
+                       maps for 7-Scenes/Replica → DA3 variants → quality report
 
-register_net.py                 Register two .db maps using ScalePluckerNet + L2 RANSAC SIM(3)
-visualize_registration_single.py  Single interactive Open3D window: pre + post registration
+configs/
+  7scenes_mono.yaml    Camera config for 7-Scenes monocular (fx=fy=525, 640×480)
+  replica_mono.yaml    Camera config for Replica monocular (1200×680)
+  (RGBD configs live in Structure-PLP-SLAM/example/)
 
-deeplsd_server.py               ZMQ REP server: receives grayscale frames, returns DeepLSD lines
-precompute_deeplsd.py           Batch pre-compute DeepLSD lines for a sequence (offline mode)
+tools/                 — metric-map construction + data prep + evaluation —
+  prepare_test_data.py     Build test_data/ tree (symlinks + rgb.txt) from raw datasets
+  export_da3_depth.py      RGB → metric depth PNGs via Depth-Anything-3 (RGB+DA3 path)
+  generate_mesh_db.py      RGBD TSDF fusion → sharp-edge mesh line cloud (7-Scenes)
+  generate_kitti_mesh.py   LiDAR-projected TSDF → mesh line cloud (KITTI)
+  eval_test_data.py        Map-quality report over all test_data DBs (updates README)
+  eval_all_scenes.py       Registration benchmark: every mono map vs its metric map
+  analyze_real_noise.py    Measure real mono-SLAM noise vs mesh (calibrates the
+                           ScalePluckerNet dataset generator)
+  deeplsd_server.py        ZMQ server: DeepLSD lines for SLAM (online mode)
+  precompute_deeplsd.py    Batch DeepLSD lines for a sequence (offline mode)
 
-7scenes_mono.yaml               Camera config for 7-Scenes monocular (fx=fy=525, 640×480)
-7Scenes_rgbd.yaml               Camera config for 7-Scenes RGB-D (same intrinsics + depth scale)
-replica_mono.yaml               Camera config for Replica (monocular, 1200×680)
+viz/
+  view_line_cloud.py               Open3D viewer for .db map files
+  render_line_cloud.py             Headless PNG previews of mesh/map line clouds
+  visualize_7scenes_registration.py  Registration overlay for a 7-Scenes pair
+  visualize_registration_single.py   Interactive pre/post registration window
+
+attic/                 One-off debug and superseded scripts (kept, not maintained)
 
 test_data/
   7scenes/
@@ -335,21 +353,48 @@ test_data/
     fire/     seq01–04
     office/   seq01–04
     stairs/   seq01–06
-  (Replica sequences not committed; built on-the-fly by prepare_test_data.py)
+    mesh/     chess_mesh.db  fire_mesh.db  heads_mesh.db  office_mesh.db
+              pumpkin_mesh.db  redkitchen_mesh.db  stairs_mesh.db
+              (TSDF sharp-edge line clouds, ~400–800 lines each)
+  kitti/
+    mesh/     00_mesh.db … 10_mesh.db
+              (TSDF sharp-edge line clouds from LiDAR depth + colour, ~100k–200k lines each)
+              Generated with: tools/generate_kitti_mesh.py --seqs 00..10 --stride 10
+              Settings: voxel=0.20m, dihedral>12°, MERGE_GAP=2.0m, MAX_CHAIN_SEGS=300k
+  (Replica sequences not committed; built on-the-fly by tools/prepare_test_data.py)
+```
 
-test_results/
-  mono_all_scenes/   18 × .db maps from the 7-Scenes monocular run
+### KITTI Sequence Availability
 
+| Seq | Frames | GT Poses | Line Cloud |
+|-----|--------|----------|------------|
+| 00  | 4541   | ✓        | ✓ 00_mesh.db |
+| 01  | 1101   | ✓        | ✓ 01_mesh.db |
+| 02  | 4661   | ✓        | ✓ 02_mesh.db |
+| 03  | 801    | ✓        | ✓ 03_mesh.db |
+| 04  | 271    | ✓        | ✓ 04_mesh.db |
+| 05  | 2761   | ✓        | ✓ 05_mesh.db |
+| 06  | 1101   | ✓        | ✓ 06_mesh.db |
+| 07  | 1101   | ✓        | ✓ 07_mesh.db |
+| 08  | 4071   | ✓        | ✓ 08_mesh.db |
+| 09  | 1591   | ✓        | ✓ 09_mesh.db |
+| 10  | 1201   | ✓        | ✓ 10_mesh.db |
+| 11–21 | —  | ✗ (test set, GT poses never released) | — |
+
+```
 weights/
   deeplsd_md.tar     DeepLSD model weights (download separately)
 
 ScalePluckerNet/
-  train_slam_maps.py            Training script (v16)
-  sim3/pair_generator.py        Online 6D Plücker pair generation from .db maps
-  sim3/dataloader.py            LiveSim3PluckerData (online) + Sim3PluckerData (offline val)
-  sim3/ransac.py                L2 Plücker RANSAC SIM(3) solver
-  dataset/slam_map_valid/       800 val pairs from held-out 7-Scenes sequences (6D, 200×200)
-  output/slam_map/              Training checkpoints per version
+  train.py                      Training entry point (--dataset 7scenes_mesh)
+  model/model_plucker.py        PluckerNetKnn: kNN-graph encoder + self/cross GNN + Sinkhorn
+  lib/ransac_grassmannian.py    Grassmannian G(2,4) SIM(3) RANSAC solver
+  lib/dataloader.py             Sim3PluckerData (pkl datasets)
+  scripts/generate_7scenes_dataset.py  Calibrated synthetic pairs from 7-Scenes mesh DBs
+                                       (train: 6 scenes / valid: office held out)
+  scripts/generate_kitti_dataset.py    Same for KITTI mesh DBs (train 00–08 / valid 09–10)
+  dataset/7scenes_mesh_{train,valid}/  Current training data (18k / 1.2k pairs)
+  output/<dataset>/<run>/       Training checkpoints per run
 ```
 
 Third-party code (modified forks):
@@ -425,7 +470,7 @@ Structure-PLP-SLAM expects:
 
 ### Step 2 — Write a camera YAML
 
-Copy `7scenes_mono.yaml` and set your camera's intrinsics. The `Camera.setup`
+Copy `configs/7scenes_mono.yaml` and set your camera's intrinsics. The `Camera.setup`
 key controls the mode:
 
 - `"monocular"` — RGB only, no depth required
@@ -436,7 +481,7 @@ depthmap_factor: 1000.0     # pixel_value / depthmap_factor = metres
 depth_threshold: 40.0
 ```
 
-For 7-Scenes Kinect: fx=fy=525, cx=319.5, cy=239.5 (already in `7scenes_mono.yaml`).
+For 7-Scenes Kinect: fx=fy=525, cx=319.5, cy=239.5 (already in `configs/7scenes_mono.yaml`).
 
 ### Step 3 — Run Structure-PLP-SLAM
 
@@ -462,7 +507,7 @@ copy `rgb.txt` to `depth.txt` — the depth file is never opened in mono mode.
 
 ```bash
 # Interactive window (single view, all states overlaid)
-DISPLAY=:1 python visualize_registration_single.py \
+DISPLAY=:1 python viz/visualize_registration_single.py \
     --checkpoint ScalePluckerNet/output/slam_map/2026-05-21-slam-maps-v16/best_val_checkpoint.pth \
     --n_runs 30
 
@@ -499,5 +544,139 @@ Transform source line `L₁` by the candidate SIM(3) and compute the L2 residual
 
 Only scale is applied (`p_metric = s̄ · p_slam`) because R/t from ~12 inliers
 carry ~10° rotation noise that degrades an already accurate trajectory shape.
-Note:
-I like 7 scene 1 and 5
+<!-- eval_test_data_start -->
+
+## Test Data Quality
+
+Generated by `tools/eval_test_data.py` after running `build_test_data.sh`.
+
+### Quality criteria
+
+| Verdict  | Line landmarks | Keyframes | Notes |
+|----------|---------------|-----------|-------|
+| GOOD     | ≥ 100         | ≥ 25      | Use as-is |
+| MARGINAL | ≥ 40          | ≥ 10      | Keep but expect weaker registration |
+| BAD      | < 40          | < 10      | Exclude — too sparse for SIM(3) |
+| FAILED   | 0             | 0         | SLAM tracking failure, exclude |
+
+**Why these thresholds:** SIM(3) RANSAC with the G(2,4) metric needs at
+least ~6 inlier pairs. With top-200 network correspondences and ~20–30%
+inlier rate, we need ≥ 40 unique line landmarks in each map. Below 100
+the registration becomes sensitive to noise; above 100 it is robust.
+
+**Scene-level notes:**
+- `heads/`: Mannequin-head scene has little straight-line structure.
+  Kinect depth is noisy at close range. Expect BAD/FAILED for most seqs.
+- `stairs/`: Repetitive staircase causes tracking drift. 500-frame seqs
+  limit map size. Expect MARGINAL.
+- `pumpkin/`: Organic shapes with few straight edges. Expect MARGINAL.
+- `chess/`, `redkitchen/`, `office/`: Rich in lines. Expect GOOD.
+- `fire/`: Medium — fireplace surround + furniture. Expect MARGINAL–GOOD.
+- Replica `office*`: Synthetic office with many straight edges → GOOD.
+- Replica `room*`: Smaller rooms, fewer lines than offices → MARGINAL–GOOD.
+
+### Results
+
+| DB path | Lines | KF | Verdict |
+|---------|------|----|---------|
+| `7scenes/chess/seq01_rgbd.db` | 453 | 63 | GOOD |
+| `7scenes/chess/seq02_mono.db` | 632 | 49 | GOOD |
+| `7scenes/chess/seq03_mono.db` | 416 | 48 | GOOD |
+| `7scenes/chess/seq04_mono.db` | 472 | 53 | GOOD |
+| `7scenes/chess/seq05_mono.db` | 568 | 54 | GOOD |
+| `7scenes/chess/seq06_mono.db` | 635 | 54 | GOOD |
+| `7scenes/fire/seq01_mono.db` | 552 | 50 | GOOD |
+| `7scenes/fire/seq02_mono.db` | 602 | 46 | GOOD |
+| `7scenes/fire/seq03_rgbd.db` | 357 | 67 | GOOD |
+| `7scenes/fire/seq04_mono.db` | 717 | 66 | GOOD |
+| `7scenes/heads/seq01_rgbd.db` | 423 | 114 | GOOD |
+| `7scenes/heads/seq02_mono.db` | 372 | 79 | GOOD |
+| `7scenes/mesh/chess_mesh.db` | 5582 | 0 | FAILED |
+| `7scenes/mesh/fire_mesh.db` | 2101 | 0 | FAILED |
+| `7scenes/mesh/heads_mesh.db` | 604 | 0 | FAILED |
+| `7scenes/mesh/office_mesh.db` | 4807 | 0 | FAILED |
+| `7scenes/mesh/pumpkin_mesh.db` | 4827 | 0 | FAILED |
+| `7scenes/mesh/redkitchen_mesh.db` | 2771 | 0 | FAILED |
+| `7scenes/mesh/stairs_mesh.db` | 5367 | 0 | FAILED |
+| `7scenes/office/seq01_mono.db` | 852 | 69 | GOOD |
+| `7scenes/office/seq02_mono.db` | 885 | 94 | GOOD |
+| `7scenes/office/seq03_rgbd.db` | 448 | 89 | GOOD |
+| `7scenes/office/seq04_mono.db` | 1120 | 85 | GOOD |
+| `7scenes/office/seq05_mono.db` | 930 | 99 | GOOD |
+| `7scenes/office/seq06_mono.db` | 908 | 68 | GOOD |
+| `7scenes/office/seq07_mono.db` | 681 | 70 | GOOD |
+| `7scenes/office/seq08_mono.db` | 674 | 90 | GOOD |
+| `7scenes/office/seq09_mono.db` | 761 | 94 | GOOD |
+| `7scenes/office/seq10_mono.db` | 591 | 59 | GOOD |
+| `7scenes/pumpkin/seq01_rgbd.db` | 468 | 70 | GOOD |
+| `7scenes/pumpkin/seq02_mono.db` | 393 | 19 | MARGINAL |
+| `7scenes/pumpkin/seq03_mono.db` | 517 | 51 | GOOD |
+| `7scenes/pumpkin/seq06_mono.db` | 530 | 47 | GOOD |
+| `7scenes/pumpkin/seq07_mono.db` | 451 | 44 | GOOD |
+| `7scenes/pumpkin/seq08_mono.db` | 299 | 113 | GOOD |
+| `7scenes/redkitchen/seq01_mono.db` | 662 | 54 | GOOD |
+| `7scenes/redkitchen/seq02_mono.db` | 1335 | 105 | GOOD |
+| `7scenes/redkitchen/seq03_mono.db` | 1157 | 46 | GOOD |
+| `7scenes/redkitchen/seq04_mono.db` | 1035 | 50 | GOOD |
+| `7scenes/redkitchen/seq05_mono.db` | 559 | 39 | GOOD |
+| `7scenes/redkitchen/seq06_rgbd.db` | 450 | 70 | GOOD |
+| `7scenes/redkitchen/seq07_mono.db` | 1074 | 75 | GOOD |
+| `7scenes/redkitchen/seq08_mono.db` | 1063 | 112 | GOOD |
+| `7scenes/redkitchen/seq11_mono.db` | 892 | 65 | GOOD |
+| `7scenes/redkitchen/seq12_mono.db` | 929 | 67 | GOOD |
+| `7scenes/redkitchen/seq13_mono.db` | 992 | 74 | GOOD |
+| `7scenes/redkitchen/seq14_mono.db` | 693 | 45 | GOOD |
+| `7scenes/stairs/seq01_rgbd.db` | 168 | 85 | GOOD |
+| `7scenes/stairs/seq02_mono.db` | 117 | 35 | GOOD |
+| `7scenes/stairs/seq03_mono.db` | 259 | 29 | GOOD |
+| `7scenes/stairs/seq04_mono.db` | 204 | 33 | GOOD |
+| `7scenes/stairs/seq05_mono.db` | 179 | 57 | GOOD |
+| `7scenes/stairs/seq06_mono.db` | 206 | 66 | GOOD |
+| `kitti/mesh/00_mesh.db` | 188444 | 0 | FAILED |
+| `kitti/mesh/01_mesh.db` | 143708 | 0 | FAILED |
+| `kitti/mesh/02_mesh.db` | 190485 | 0 | FAILED |
+| `kitti/mesh/03_mesh.db` | 145510 | 0 | FAILED |
+| `kitti/mesh/04_mesh.db` | 86265 | 0 | FAILED |
+| `kitti/mesh/05_mesh.db` | 181258 | 0 | FAILED |
+| `kitti/mesh/06_mesh.db` | 155524 | 0 | FAILED |
+| `kitti/mesh/07_mesh.db` | 145390 | 0 | FAILED |
+| `kitti/mesh/08_mesh.db` | 186273 | 0 | FAILED |
+| `kitti/mesh/09_mesh.db` | 171762 | 0 | FAILED |
+| `kitti/mesh/10_mesh.db` | 150730 | 0 | FAILED |
+| `replica/office0/full_rgbd.db` | 1804 | 159 | GOOD |
+| `replica/office0/seg01_mono.db` | 1315 | 42 | GOOD |
+| `replica/office0/seg02_mono.db` | 1199 | 33 | GOOD |
+| `replica/office0/seg03_mono.db` | 598 | 14 | MARGINAL |
+| `replica/office1/full_rgbd.db` | 739 | 106 | GOOD |
+| `replica/office1/seg01_mono.db` | 395 | 19 | MARGINAL |
+| `replica/office1/seg02_mono.db` | 299 | 21 | MARGINAL |
+| `replica/office1/seg03_mono.db` | 314 | 13 | MARGINAL |
+| `replica/office2/full_rgbd.db` | 1652 | 204 | GOOD |
+| `replica/office2/seg01_mono.db` | 957 | 31 | GOOD |
+| `replica/office2/seg02_mono.db` | 948 | 27 | GOOD |
+| `replica/office2/seg03_mono.db` | 264 | 12 | MARGINAL |
+| `replica/office3/full_rgbd.db` | 1524 | 173 | GOOD |
+| `replica/office3/seg01_mono.db` | 456 | 14 | MARGINAL |
+| `replica/office3/seg02_mono.db` | 691 | 26 | GOOD |
+| `replica/office3/seg03_mono.db` | 677 | 19 | MARGINAL |
+| `replica/office4/full_rgbd.db` | 1534 | 231 | GOOD |
+| `replica/office4/seg01_mono.db` | 543 | 26 | GOOD |
+| `replica/office4/seg02_mono.db` | 348 | 30 | GOOD |
+| `replica/office4/seg03_mono.db` | 288 | 25 | GOOD |
+| `replica/room0/full_rgbd.db` | 2125 | 195 | GOOD |
+| `replica/room0/seg01_mono.db` | 896 | 27 | GOOD |
+| `replica/room0/seg02_mono.db` | 1116 | 26 | GOOD |
+| `replica/room0/seg03_mono.db` | 755 | 21 | MARGINAL |
+| `replica/room1/full_rgbd.db` | 1256 | 217 | GOOD |
+| `replica/room1/seg01_mono.db` | 1046 | 48 | GOOD |
+| `replica/room1/seg02_mono.db` | 559 | 21 | MARGINAL |
+| `replica/room1/seg03_mono.db` | 233 | 11 | MARGINAL |
+| `replica/room2/full_rgbd.db` | 1156 | 186 | GOOD |
+| `replica/room2/seg01_mono.db` | 485 | 27 | GOOD |
+| `replica/room2/seg02_mono.db` | 525 | 30 | GOOD |
+| `replica/room2/seg03_mono.db` | 404 | 18 | MARGINAL |
+
+*(Sequences with verdict BAD or FAILED are excluded from the
+registration benchmark.)*
+
+<!-- eval_test_data_end -->

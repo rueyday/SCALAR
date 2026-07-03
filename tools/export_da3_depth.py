@@ -20,7 +20,7 @@ The depth scale is 1000 (millimetres), matching:
 """
 
 import os, sys, argparse
-sys.path.insert(0, os.path.dirname(__file__))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import cv2
 import numpy as np
@@ -36,6 +36,16 @@ DEVICE       = "cuda" if torch.cuda.is_available() else "cpu"
 DEPTH_FACTOR = 1000      # uint16 stores depth_m * DEPTH_FACTOR  (millimetres)
 BATCH_SIZE   = 30        # frames per DA3 batch (lower = less VRAM)
 
+# Camera intrinsics per dataset
+INTRINSICS = {
+    "replica":  np.array([[600.0,   0.0, 599.5],
+                          [  0.0, 600.0, 339.5],
+                          [  0.0,   0.0,   1.0]], dtype=np.float32),
+    "7scenes":  np.array([[525.0,   0.0, 319.5],
+                          [  0.0, 525.0, 239.5],
+                          [  0.0,   0.0,   1.0]], dtype=np.float32),
+}
+
 
 def patch_finetune_checkpoint(model: DepthAnything3, ckpt_path: str) -> None:
     """Replace da3_metric DPT head weights with fine-tuned checkpoint."""
@@ -45,11 +55,6 @@ def patch_finetune_checkpoint(model: DepthAnything3, ckpt_path: str) -> None:
     epoch = ckpt.get("epoch", "?")
     val_abs_rel = ckpt.get("val_abs_rel", float("nan"))
     print(f"  Patched fine-tuned head (epoch={epoch}, val_abs_rel={val_abs_rel:.4f})")
-
-# Replica camera intrinsics (1200×680)
-K = np.array([[600.0,   0.0, 599.5],
-              [  0.0, 600.0, 339.5],
-              [  0.0,   0.0,   1.0]], dtype=np.float32)
 
 
 def load_rgb_list(seq_dir: Path):
@@ -68,12 +73,16 @@ def load_rgb_list(seq_dir: Path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seq", required=True, help="path to TUM-format sequence dir")
+    ap.add_argument("--dataset", default="replica", choices=list(INTRINSICS.keys()),
+                    help="camera intrinsics preset (replica or 7scenes)")
     ap.add_argument("--force", action="store_true", help="recompute even if output dir exists")
     ap.add_argument("--out_subdir", default="depth",
                     help="output subdirectory name (default: depth, e.g. pred_depth)")
     ap.add_argument("--finetune_checkpoint", default=None,
                     help="path to fine-tuned DA3 DPT head checkpoint (.pth)")
     args = ap.parse_args()
+    K = INTRINSICS[args.dataset]
+    print(f"[init] Dataset: {args.dataset}  K = fx={K[0,0]}, fy={K[1,1]}, cx={K[0,2]}, cy={K[1,2]}")
 
     seq_dir   = Path(args.seq)
     depth_dir = seq_dir / args.out_subdir

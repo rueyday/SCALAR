@@ -15,14 +15,20 @@ est_tum.txt
 
 ### Generated data / caches ###
 *.db
+*.log
 *.npy
 *.ply
+*.npz
+*.pth
+*.tar
+*report.txt
 line_cloud_cache/
 line_cloud_cache_gt/
 line_cloud_seq01*
 slam_lines_seq01*
 seq02_lines_*.npy
 dataset/
+events.out.*
 
 ### Visualisation artefacts ###
 RenderOption_*.json
