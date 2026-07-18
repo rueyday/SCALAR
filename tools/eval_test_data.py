@@ -17,9 +17,14 @@ Run after build_test_data.sh:
 """
 
 import os
+import re
 import sys
 import msgpack
+import numpy as np
 from pathlib import Path
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from analyze_real_noise import load_keyframes, load_gt_tum, umeyama_sim3
 
 ROOT      = Path(__file__).resolve().parent.parent
 TEST_DATA = ROOT / 'test_data'
@@ -30,6 +35,36 @@ GOOD_LINES =  100
 GOOD_KF    =   25
 MARG_LINES =   40
 MARG_KF    =   10
+TRAJ_RMSE_MAX = 0.30   # m — Umeyama SIM(3) alignment vs GT (evo -as equivalent)
+
+
+def traj_rmse(db_path: Path):
+    """Umeyama SIM(3) keyframe-trajectory RMSE vs gt_tum.txt, or None."""
+    m = re.match(r'(seq\d+)_(mono|rgbd|da3)\.db$', db_path.name)
+    if not m:
+        return None
+    gt = db_path.parent / m.group(1) / 'gt_tum.txt'
+    if not gt.exists():
+        return None
+    try:
+        with open(db_path, 'rb') as f:
+            db = msgpack.unpack(f, raw=False)
+        kf_ts, kf_c = load_keyframes(db)
+        gt_ts, gt_p = load_gt_tum(str(gt))
+        if len(kf_ts) < 8:
+            return None
+        idx = np.searchsorted(gt_ts, kf_ts).clip(0, len(gt_ts) - 1)
+        idx_lo = (idx - 1).clip(0)
+        pick = np.where(np.abs(gt_ts[idx_lo] - kf_ts)
+                        < np.abs(gt_ts[idx] - kf_ts), idx_lo, idx)
+        ok = np.abs(gt_ts[pick] - kf_ts) < 0.02
+        if ok.sum() < 8:
+            return None
+        s, R, tt = umeyama_sim3(kf_c[ok], gt_p[pick][ok])
+        aligned = (s * (R @ kf_c[ok].T)).T + tt
+        return float(np.sqrt(((aligned - gt_p[pick][ok]) ** 2).sum(1).mean()))
+    except Exception:
+        return None
 
 
 def read_db(db_path: Path):
@@ -44,11 +79,13 @@ def read_db(db_path: Path):
         return -1, -1   # unreadable / corrupt
 
 
-def verdict(n_lines, n_kf):
+def verdict(n_lines, n_kf, rmse=None):
     if n_lines < 0:
         return 'ERROR'
     if n_lines == 0 or n_kf == 0:
         return 'FAILED'
+    if rmse is not None and rmse > TRAJ_RMSE_MAX:
+        return 'FAILED'   # drifted trajectory — map geometry unreliable
     if n_lines >= GOOD_LINES and n_kf >= GOOD_KF:
         return 'GOOD'
     if n_lines >= MARG_LINES and n_kf >= MARG_KF:
@@ -61,24 +98,26 @@ def scan_all():
     for db in sorted(TEST_DATA.rglob('*.db')):
         rel  = db.relative_to(TEST_DATA)
         n_lines, n_kf = read_db(db)
-        v = verdict(n_lines, n_kf)
-        rows.append((str(rel), n_lines, n_kf, v))
+        rmse = traj_rmse(db)
+        v = verdict(n_lines, n_kf, rmse)
+        rows.append((str(rel), n_lines, n_kf, rmse, v))
     return rows
 
 
 def print_table(rows):
-    print(f"\n{'DB path':<55} {'lines':>6} {'KF':>5}  verdict")
-    print('-' * 80)
-    for path, n_lines, n_kf, v in rows:
+    print(f"\n{'DB path':<55} {'lines':>6} {'KF':>5} {'traj':>7}  verdict")
+    print('-' * 88)
+    for path, n_lines, n_kf, rmse, v in rows:
         lines_s = str(n_lines) if n_lines >= 0 else '?'
         kf_s    = str(n_kf)    if n_kf    >= 0 else '?'
+        rmse_s  = f'{rmse * 100:.1f}cm' if rmse is not None else '—'
         marker  = '  ✗' if v in ('BAD', 'FAILED', 'ERROR') else \
                   '  !' if v == 'MARGINAL' else ''
-        print(f'{path:<55} {lines_s:>6} {kf_s:>5}  {v}{marker}')
+        print(f'{path:<55} {lines_s:>6} {kf_s:>5} {rmse_s:>7}  {v}{marker}')
 
-    n_good = sum(1 for _, _, _, v in rows if v == 'GOOD')
-    n_marg = sum(1 for _, _, _, v in rows if v == 'MARGINAL')
-    n_bad  = sum(1 for _, _, _, v in rows if v in ('BAD', 'FAILED', 'ERROR'))
+    n_good = sum(1 for r in rows if r[-1] == 'GOOD')
+    n_marg = sum(1 for r in rows if r[-1] == 'MARGINAL')
+    n_bad  = sum(1 for r in rows if r[-1] in ('BAD', 'FAILED', 'ERROR'))
     print(f'\nTotal: {len(rows)} DBs — {n_good} GOOD, {n_marg} MARGINAL, {n_bad} BAD/FAILED')
 
 
@@ -100,7 +139,7 @@ def build_readme_section(rows):
         '| GOOD     | ≥ 100         | ≥ 25      | Use as-is |',
         '| MARGINAL | ≥ 40          | ≥ 10      | Keep but expect weaker registration |',
         '| BAD      | < 40          | < 10      | Exclude — too sparse for SIM(3) |',
-        '| FAILED   | 0             | 0         | SLAM tracking failure, exclude |',
+        '| FAILED   | 0 lines, 0 KF, or trajectory RMSE > 0.30 m | | SLAM failure/drift (Umeyama SIM(3) vs GT, evo `-as` equivalent), exclude |',
         '',
         '**Why these thresholds:** SIM(3) RANSAC with the G(2,4) metric needs at',
         'least ~6 inlier pairs. With top-200 network correspondences and ~20–30%',
@@ -120,13 +159,14 @@ def build_readme_section(rows):
         '',
         '### Results',
         '',
-        '| DB path | Lines | KF | Verdict |',
-        '|---------|------|----|---------|',
+        '| DB path | Lines | KF | Traj RMSE | Verdict |',
+        '|---------|------|----|-----------|---------|',
     ]
-    for path, n_lines, n_kf, v in rows:
+    for path, n_lines, n_kf, rmse, v in rows:
         ls = str(n_lines) if n_lines >= 0 else '?'
         ks = str(n_kf)    if n_kf    >= 0 else '?'
-        lines.append(f'| `{path}` | {ls} | {ks} | {v} |')
+        rs = f'{rmse * 100:.1f} cm' if rmse is not None else '—'
+        lines.append(f'| `{path}` | {ls} | {ks} | {rs} | {v} |')
 
     lines += [
         '',

@@ -33,7 +33,7 @@ from analyze_real_noise import evaluate_map, load_segments, read_db  # noqa: E40
 
 ROOT      = Path(__file__).resolve().parent.parent
 BASE      = ROOT / "test_data" / "7scenes"
-SLAM_DIR  = ROOT / "Structure-PLP-SLAM"
+SLAM_DIR  = ROOT / "third_party/Structure-PLP-SLAM"
 BINARY    = SLAM_DIR / "build" / "run_tum_rgbd_slam_with_line"
 VOCAB     = SLAM_DIR / "orb_vocab" / "orb_vocab.dbow2"
 CFG_RGBD  = SLAM_DIR / "example" / "tum_rgbd" / "7Scenes_rgbd.yaml"

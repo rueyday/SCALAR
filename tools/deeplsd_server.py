@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DeepLSD ZMQ server for online line detection inside Structure-PLP-SLAM.
+DeepLSD ZMQ server for online line detection inside third_party/Structure-PLP-SLAM.
 
 Protocol (REQ-REP):
   Request:  [4B height LE int32][4B width LE int32][H*W bytes uint8 grayscale]

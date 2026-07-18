@@ -1,4 +1,4 @@
-# 7-Scenes monocular config for Structure-PLP-SLAM
+# 7-Scenes monocular config for third_party/Structure-PLP-SLAM
 # Intrinsics: Microsoft Kinect v1, 640x480
 
 Camera.name: "7-Scenes Monocular"

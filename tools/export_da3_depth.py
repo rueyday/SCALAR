@@ -3,7 +3,7 @@
 export_da3_depth.py
 ===================
 Run DA3 on a TUM-format sequence and export per-frame metric depth as 16-bit PNG.
-Output directory layout matches what Structure-PLP-SLAM's tum_rgbd_sequence expects:
+Output directory layout matches what third_party/Structure-PLP-SLAM's tum_rgbd_sequence expects:
 
   <seq_dir>/
     rgb/          (already present)
@@ -43,6 +43,10 @@ INTRINSICS = {
                           [  0.0,   0.0,   1.0]], dtype=np.float32),
     "7scenes":  np.array([[525.0,   0.0, 319.5],
                           [  0.0, 525.0, 239.5],
+                          [  0.0,   0.0,   1.0]], dtype=np.float32),
+    # KITTI odometry cam2, sequences 04-12 (rectified, P2 intrinsic block)
+    "kitti":    np.array([[707.0912, 0.0, 601.8873],
+                          [  0.0, 707.0912, 183.1104],
                           [  0.0,   0.0,   1.0]], dtype=np.float32),
 }
 

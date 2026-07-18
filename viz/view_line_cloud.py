@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive viewer for one or more Structure-PLP-SLAM .db map files.
+"""Interactive viewer for one or more third_party/Structure-PLP-SLAM .db map files.
 
 Shows per-map:
   Lines      — distinct color per map
@@ -16,7 +16,7 @@ import numpy as np
 import open3d as o3d
 from scipy.spatial.transform import Rotation
 
-DB_DEFAULT = "Structure-PLP-SLAM/fastcamo_stairwell_line_map.db"
+DB_DEFAULT = "third_party/Structure-PLP-SLAM/fastcamo_stairwell_line_map.db"
 
 MAP_COLORS = [
     [1.0, 0.85, 0.0],   # yellow

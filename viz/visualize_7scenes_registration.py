@@ -18,10 +18,10 @@ import open3d as o3d
 from easydict import EasyDict as edict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPN  = os.path.join(ROOT, "ScalePluckerNet")
+SPN  = os.path.join(ROOT, "third_party/ScalePluckerNet")
 sys.path.insert(0, os.path.join(SPN, "PlueckerNet"))
 sys.path.insert(0, SPN)
-from lib.ransac_grassmannian import ransac_sim3
+from lib.sim3_solver import ransac_sim3
 from lib.utils import load_model
 
 DEFAULT_CKPT = os.path.join(

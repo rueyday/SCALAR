@@ -15,11 +15,11 @@ import msgpack
 from easydict import EasyDict as edict
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPN  = os.path.join(ROOT, "ScalePluckerNet")
+SPN  = os.path.join(ROOT, "third_party/ScalePluckerNet")
 sys.path.insert(0, os.path.join(SPN, "PlueckerNet"))
 sys.path.insert(0, SPN)
 
-from lib.ransac_grassmannian import ransac_sim3
+from lib.sim3_solver import ransac_sim3
 from lib.utils import load_model
 
 import argparse
@@ -31,7 +31,10 @@ _ap.add_argument("--n_iter",     type=int,   default=10000)
 _ap.add_argument("--n_runs",     type=int,   default=30)
 _ap.add_argument("--topk",       type=int,   default=200)
 _ap.add_argument("--len-percentile", type=int, default=0)
+_ap.add_argument("--scenes", default=None,
+                 help="Comma-separated scene names to include (default: all)")
 _ARGS = _ap.parse_args()
+_SCENES = set(_ARGS.scenes.split(",")) if _ARGS.scenes else None
 
 CKPT      = _ARGS.checkpoint
 THRESHOLD = _ARGS.threshold
@@ -130,6 +133,8 @@ def replica_jobs():
     base = os.path.join(ROOT, "test_data", "replica")
     scenes = ["office0","office1","office2","office3","office4","room0","room1","room2"]
     for scene in scenes:
+        if _SCENES is not None and scene not in _SCENES:
+            continue
         metric_db = os.path.join(base, scene, "full_rgbd.db")
         if not os.path.exists(metric_db):
             continue
@@ -144,6 +149,8 @@ def scenes7_jobs():
         if not os.path.isdir(scene_dir):
             continue
         scene = os.path.basename(scene_dir)
+        if _SCENES is not None and scene not in _SCENES:
+            continue
         rgbd_dbs = glob.glob(os.path.join(scene_dir, "*_rgbd.db"))
         if not rgbd_dbs:
             continue

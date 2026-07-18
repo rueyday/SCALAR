@@ -7,7 +7,7 @@ Generate mesh.db for each 7-Scenes scene by:
   4. Merging vertex chains (series of connected sharp edges) into single line segments
   5. Filtering by minimum length and writing to a msgpack DB
 
-The output DB has the same format as Structure-PLP-SLAM's landmark DB:
+The output DB has the same format as third_party/Structure-PLP-SLAM's landmark DB:
   { "landmarks_line": { id: {"pos_w": [x1,y1,z1,x2,y2,z2], "n_fnd": N}, ... } }
 
 Usage:
@@ -387,7 +387,7 @@ def merge_colinear(segments: list[np.ndarray],
 # ── DB writing ────────────────────────────────────────────────────────────────
 
 def write_mesh_db(segments: list[np.ndarray], out_path: Path):
-    """Write line segments as a msgpack DB in Structure-PLP-SLAM landmark format."""
+    """Write line segments as a msgpack DB in third_party/Structure-PLP-SLAM landmark format."""
     out_path.parent.mkdir(parents=True, exist_ok=True)
     landmarks_line = {}
     for i, seg in enumerate(segments):

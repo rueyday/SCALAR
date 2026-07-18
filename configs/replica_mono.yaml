@@ -1,4 +1,4 @@
-# Structure-PLP-SLAM (OpenVSLAM-based) — Replica monocular (all rooms)
+# third_party/Structure-PLP-SLAM (OpenVSLAM-based) — Replica monocular (all rooms)
 # Camera: 1200×680, fx=fy=600, cx=599.5, cy=339.5
 
 Camera.name: "Replica_mono"

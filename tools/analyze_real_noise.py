@@ -3,7 +3,7 @@
 analyze_real_noise.py
 =====================
 Measure the REAL noise statistics of mono SLAM line maps against the
-scene mesh line clouds, to calibrate the ScalePluckerNet training-data
+scene mesh line clouds, to calibrate the third_party/ScalePluckerNet training-data
 generator (scripts/generate_7scenes_dataset.py).
 
 Method, per (scene, mono sequence):

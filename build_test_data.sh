@@ -35,9 +35,9 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
-SLAM_BUILD="$REPO/Structure-PLP-SLAM/build"
+SLAM_BUILD="$REPO/third_party/Structure-PLP-SLAM/build"
 SLAM_BIN="$SLAM_BUILD/run_tum_rgbd_slam_with_line"
-VOCAB="$REPO/Structure-PLP-SLAM/orb_vocab/orb_vocab.dbow2"
+VOCAB="$REPO/third_party/Structure-PLP-SLAM/orb_vocab/orb_vocab.dbow2"
 
 # Python that has scipy/numpy (for prepare_test_data.py, eval_test_data.py, pick_best)
 PYTHON_BASE=/home/rueyday/miniconda3/envs/torch5090/bin/python3
@@ -45,10 +45,10 @@ PYTHON_BASE=/home/rueyday/miniconda3/envs/torch5090/bin/python3
 PYTHON_DA3=/home/rueyday/miniconda3/envs/depth_anything/bin/python
 
 # SLAM configs
-CFG_7S_RGBD="$REPO/Structure-PLP-SLAM/example/tum_rgbd/7Scenes_rgbd.yaml"
+CFG_7S_RGBD="$REPO/third_party/Structure-PLP-SLAM/example/tum_rgbd/7Scenes_rgbd.yaml"
 CFG_7S_MONO="$REPO/configs/7scenes_mono.yaml"
-CFG_REP_RGBD="$REPO/Structure-PLP-SLAM/example/replica/Replica_rgbd_gt.yaml"
-CFG_REP_RGBD_DA3="$REPO/Structure-PLP-SLAM/example/replica/Replica_rgbd.yaml"
+CFG_REP_RGBD="$REPO/third_party/Structure-PLP-SLAM/example/replica/Replica_rgbd_gt.yaml"
+CFG_REP_RGBD_DA3="$REPO/third_party/Structure-PLP-SLAM/example/replica/Replica_rgbd.yaml"
 CFG_REP_MONO="$REPO/configs/replica_mono.yaml"
 
 TEST_DATA="$REPO/test_data"
@@ -94,7 +94,7 @@ run_slam() {
     fi
 
     echo "  → $(basename "$out_db")"
-    cd "$REPO/Structure-PLP-SLAM"
+    cd "$REPO/third_party/Structure-PLP-SLAM"
     "$SLAM_BIN" \
         -v "$VOCAB" \
         -c "$cfg" \

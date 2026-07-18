@@ -1,7 +1,7 @@
 """
 visualize_registration_single.py
 =================================
-Register seq02 mono → seq01 RGB-D using ScalePluckerNet, then show all three
+Register seq02 mono → seq01 RGB-D using third_party/ScalePluckerNet, then show all three
 in a single interactive Open3D window:
 
   Blue   — seq01 RGB-D (reference, fixed)
@@ -20,11 +20,11 @@ import open3d as o3d
 from scipy.spatial.transform import Rotation
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SPN  = os.path.join(ROOT, "ScalePluckerNet")
+SPN  = os.path.join(ROOT, "third_party/ScalePluckerNet")
 sys.path.insert(0, os.path.join(SPN, "PlueckerNet"))
 sys.path.insert(0, SPN)
 
-from lib.ransac_grassmannian import ransac_sim3
+from lib.sim3_solver import ransac_sim3
 from lib.utils import load_model
 from easydict import EasyDict as edict
 from config import get_config
@@ -33,7 +33,7 @@ DEFAULT_CKPT = os.path.join(
     SPN, "output", "synthetic", "synthetic-v3", "best_val_checkpoint.pth"
 )
 DB_METRIC = os.path.join(ROOT, "seq01_metric.db")
-DB_MONO   = os.path.join(ROOT, "Structure-PLP-SLAM", "seq02_map.db")
+DB_MONO   = os.path.join(ROOT, "third_party/Structure-PLP-SLAM", "seq02_map.db")
 
 
 # ── Loaders ───────────────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ __pycache__/
 
 test_data/
 test_results/
+results/
 *finetune/
 .claude/
 
@@ -37,3 +38,6 @@ trajectory_comparison.png
 
 ### Python notebooks ###
 *.ipynb
+# transitional compat symlinks (real repos live in third_party/)
+/ScalePluckerNet
+/Structure-PLP-SLAM
