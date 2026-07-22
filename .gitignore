@@ -38,6 +38,3 @@ trajectory_comparison.png
 
 ### Python notebooks ###
 *.ipynb
-# transitional compat symlinks (real repos live in third_party/)
-/ScalePluckerNet
-/Structure-PLP-SLAM
