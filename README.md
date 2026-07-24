@@ -8,7 +8,7 @@ Sim(3) estimator** (propose-and-verify; replaces consensus maximization,
 which provably fails on repetitive structure).
 
 - Paper: `paper/main.tex` (ICRA 2027 submission)
-- Method / theory / results: <https://rueyday.github.io/ScalePluckerNet/>
+- Method / theory / results: <https://rueyday.github.io/scale-aware-cross-modal-registration/> (source in `docs/`)
 - Matcher + solver codebase: `third_party/ScalePluckerNet/` (own README)
 
 *(The pre-2026-07 README — the Depth-Anything-v3 online scale-recovery era —
