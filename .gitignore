@@ -14,7 +14,6 @@ track_times.txt
 *_trajectory.txt
 est_tum.txt
 
-### Generated data / caches ###
 *.db
 *.log
 *.npy
@@ -29,12 +28,12 @@ line_cloud_seq01*
 slam_lines_seq01*
 seq02_lines_*.npy
 dataset/
+output/
 events.out.*
 
-### Visualisation artefacts ###
 RenderOption_*.json
 trajectory_comparison.png
 *.png
 
-### Python notebooks ###
 *.ipynb
+CLAUDE.md

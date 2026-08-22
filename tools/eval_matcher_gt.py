@@ -2,7 +2,9 @@
 """
 eval_matcher_gt.py — matcher quality against the precomputed GT
 correspondence sets (test_data/7scenes/gt_corr/), plus downstream
-registration success with the shipped Sim3Solver (paper tab:matching).
+registration success with the shipped solver (paper tab:matching).
+Ported 2026-08-14 from the removed register() to solve_sim3_unified —
+reg-success columns are NOT comparable to pre-port runs.
 
 Per benchmark pair: P@200 = fraction of the matcher's top-200 predicted
 (query, ref) pairs that are in the GT set (15 deg / 0.15 m endpoint-free,
@@ -26,7 +28,7 @@ sys.path.insert(0, 'tools'); sys.path.insert(0, 'third_party/ScalePluckerNet')
 from analyze_real_noise import read_db, load_segments
 from eval_registration_gt import (gt_alignment, compose_gt, load_network,
                                   segments_to_plucker, rot_err_deg)
-from lib.sim3_solver import Sim3Solver
+from lib.sim3_solver import Sim3Solver, solve_sim3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GTC = os.path.join(ROOT, 'test_data', '7scenes', 'gt_corr')
@@ -34,23 +36,19 @@ VALIDITY_DROP = {'stairs/seq05', 'stairs/seq06'}
 
 ARG = sys.argv[1]
 TAG = sys.argv[2] if len(sys.argv) > 2 else os.path.basename(ARG)
-dev = torch.device('cuda', 0)
+dev = torch.device('cpu') if os.environ.get('EVAL_CPU') else torch.device('cuda', 0)
 model = None if ARG == 'nn' else load_network(ARG, dev)
 
 
-def canon(p):
-    d = p[:, 3:]
-    i = np.argmax(np.abs(d), axis=1)
-    s = np.sign(d[np.arange(len(d)), i])
-    s[s == 0] = 1.0
-    return p * s[:, None]
+# ONE canon definition, shared with training and Sim3Solver.matcher_input()
+from lib.sim3_solver import canonicalize_sign as canon   # noqa: E402
 
 
-def mutual_nn_prob(p_q, p_r, std):
-    """Binary (N_ref, N_qry) matrix of mutual NNs in canonicalized,
-    moment-normalized Plucker space."""
-    fq = canon(np.concatenate([p_q[:, :3] / std, p_q[:, 3:]], 1))
-    fr = canon(np.concatenate([p_r[:, :3] / std, p_r[:, 3:]], 1))
+def mutual_nn_prob(p_q, p_r):
+    """Binary (N_ref, N_qry) matrix of mutual NNs in canonicalized Plucker
+    space. p_q/p_r come from Sim3Solver.matcher_input() (already normalized)."""
+    fq = canon(p_q)
+    fr = canon(p_r)
     tq = torch.as_tensor(fq, dtype=torch.float32, device=dev)
     tr = torch.as_tensor(fr, dtype=torch.float32, device=dev)
     D = torch.cdist(tr, tq)                       # (Nr, Nq)
@@ -105,17 +103,17 @@ for scene in ['chess', 'fire', 'heads', 'office', 'pumpkin',
         gt_set = set(map(tuple, g['corr']))       # (full_query_idx, ref_idx)
 
         solver = Sim3Solver((q1, q2), (r1, r2))
-        p_q = segments_to_plucker(q1 * solver.alpha, q2 * solver.alpha)
-        p_r = segments_to_plucker(r1 * solver.alpha, r2 * solver.alpha)
-        std2 = float(p_q[:, :3].std()) + 1e-6
+        # canon from the CHECKPOINT; the mutual-NN baseline keeps canon=False
+        # because mutual_nn_prob() canonicalizes its own descriptors (applying
+        # it here too would shift the whitening std and move baseline numbers).
+        p_q, p_r = solver.matcher_input(
+            canon=False if model is None else getattr(model, 'canon', True))
         if model is None:
-            prob = mutual_nn_prob(p_q, p_r, std2)
+            prob = mutual_nn_prob(p_q, p_r)
         else:
-            nrm = lambda x: np.concatenate([x[:, :3] / std2, x[:, 3:]],
-                                           1).astype(np.float32)
             with torch.no_grad():
-                pr, _, _ = model(torch.from_numpy(nrm(p_r)[None]).to(dev),
-                                 torch.from_numpy(nrm(p_q)[None]).to(dev))
+                pr, _, _ = model(torch.from_numpy(p_r[None]).to(dev),
+                                 torch.from_numpy(p_q[None]).to(dev))
             prob = pr[0]
 
         pt = torch.as_tensor(prob)
@@ -130,13 +128,11 @@ for scene in ['chess', 'fire', 'heads', 'office', 'pumpkin',
         prec = 100.0 * hits / k
 
         t0 = time.time()
-        s, R, t, _ = solver.register(prob=prob)
+        prob_np = prob.cpu().numpy() if torch.is_tensor(prob) else np.asarray(prob)
+        R, t, s = solve_sim3(solver, prob_np)
         dt = time.time() - t0
-        if s is None:
-            se, re = 999.0, 999.0
-        else:
-            re = rot_err_deg(R, R_gt)
-            se = abs(s - s_gt) / s_gt * 100
+        re = rot_err_deg(R, R_gt)
+        se = abs(s - s_gt) / s_gt * 100
         ok5 = se < 10 and re < 5
         ok10 = se < 10 and re < 10
         rows.append((label, prec, k, ok5, ok10))

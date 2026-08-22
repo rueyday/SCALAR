@@ -41,7 +41,10 @@ sys.path.insert(0, os.path.join(SPN, "PlueckerNet"))
 sys.path.insert(0, SPN)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from lib.sim3_solver import ransac_sim3
+try:                                   # naive baseline removed from the compact solver
+    from lib.sim3_solver import ransac_sim3
+except ImportError:
+    ransac_sim3 = None                 # only used by the --naive path (not the shipped register)
 from lib.utils import load_model
 from analyze_real_noise import (load_gt_tum, load_keyframes, load_segments,
                                 read_db, umeyama_sim3)
@@ -98,25 +101,77 @@ def segments_to_plucker(p1, p2):
     ln = np.linalg.norm(d, axis=1, keepdims=True)
     d = d / ln
     m = np.cross((p1 + p2) * 0.5, d)
-    return np.concatenate([m, d], axis=1).astype(np.float32)
+    pl = np.concatenate([m, d], axis=1).astype(np.float32)
+    if bool(int(os.environ.get('CANON', '0'))):
+        # LEGACY PATH ONLY (eval_kitti_submap / eval_kitti_sim3solver). The
+        # shipped matcher input is Sim3Solver.matcher_input(canon=...), which
+        # applies this canon itself in the correct order (canon BEFORE the
+        # whitening std). One definition, imported — never re-implemented.
+        from lib.sim3_solver import canonicalize_sign
+        pl = canonicalize_sign(pl)
+    return pl
 
 
-def load_network(ckpt_path, device):
+def load_network(ckpt_path, device, dual_knn=None):
+    # dual_knn: moment-space KNN graph (Phase-4 arch). None -> auto-detect
+    # from the DUAL_KNN env var (so bench/KITTI runners can flip it per-ckpt).
+    # load to CPU first, then move only the model to device — avoids pulling the
+    # full checkpoint (incl. optimizer states) onto the GPU (OOM when the GPU is
+    # busy, e.g. a concurrent training run).
+    state = torch.load(ckpt_path, weights_only=False, map_location='cpu')
+    ck_cfg = dict(state.get('config', {}) or {})
+    # Read arch flags from the CHECKPOINT's own config so the architecture always
+    # matches how it was trained. (A sign-invariant checkpoint loaded into a
+    # sign-variant model silently drops the sign-even embedding via strict=False
+    # and runs broken — the SIGN_INV=0 default previously crippled every
+    # sign_inv=True checkpoint.) Env vars only override when the ckpt is silent.
+    def _flag(key, env):
+        if key in ck_cfg:
+            return bool(ck_cfg[key])
+        v = os.environ.get(env)
+        return bool(int(v)) if v is not None else False
+    if dual_knn is None:
+        dual_knn = _flag('dual_knn', 'DUAL_KNN')
+    sign_inv = _flag('sign_inv', 'SIGN_INV')
+    dustbin = _flag('dustbin', 'DUSTBIN')
+    geo_edge = _flag('geo_edge', 'GEO_EDGE')
+    geo_knn = _flag('geo_knn', 'GEO_KNN')
+    graff_knn = _flag('graff_knn', 'GRAFF_KNN')
+    attn_heads = int(ck_cfg.get('attn_heads', 4))
+    # SIGN HANDLING (shipped 2026-08-21): the hemisphere canon replaced the
+    # sign-even embedding. A checkpoint uses exactly one of them, so canon is
+    # the complement of sign_inv unless the ckpt records it explicitly. This is
+    # attached to the model and MUST be passed to Sim3Solver.matcher_input():
+    # canon-trained weights fed un-canonicalized lines (or v19 fed canonicalized
+    # ones) is a silent train/test mismatch that scores garbage.
+    canon = bool(ck_cfg['canon']) if 'canon' in ck_cfg else (not sign_inv)
+    # architecture size from the checkpoint's own config (so 256ch/16-layer
+    # models like v20 load correctly, not just the v19 128ch/12-layer default)
+    net_nchannel = int(ck_cfg.get('net_nchannel', 128))
+    gnn_layers = list(ck_cfg.get('GNN_layers') or (['self', 'cross'] * 6))
     cfg = edict(dict(
-        model='KNNContextNormNet', net_depth=12, net_nchannel=128,
-        GNN_layers=['self', 'cross'] * 6, net_gcnorm=True, net_batchnorm=True,
+        model='KNNContextNormNet', net_depth=len(gnn_layers), net_nchannel=net_nchannel,
+        GNN_layers=gnn_layers, net_gcnorm=True, net_batchnorm=True,
         net_topK=2000, net_lambda=0.1, net_maxiter=30, net_knn=10,
         in_channel=6, normalize_n_lines=200, normalize_n_inliers=60,
-        gpu_inds=0, use_gpu=torch.cuda.is_available(),
+        gpu_inds=0, use_gpu=torch.cuda.is_available(), dual_knn=dual_knn,
+        sign_inv=sign_inv, dustbin=dustbin, geo_edge=geo_edge,
+        geo_knn=geo_knn, graff_knn=graff_knn, attn_heads=attn_heads,
     ))
     Model = load_model('PluckerNetKnn')
     model = Model(cfg).to(device)
-    state = torch.load(ckpt_path, weights_only=False, map_location=device)
-    model.load_state_dict(state.get("state_dict", state), strict=False)
+    model.canon = canon
+    missing, unexpected = model.load_state_dict(
+        state.get("state_dict", state), strict=False)
+    if unexpected:            # checkpoint weights the model has no slot for = arch mismatch
+        print(f"  [WARN] {len(unexpected)} unexpected keys (arch mismatch?): "
+              f"{unexpected[:3]}...")
     model.eval()
     print(f"Checkpoint: {ckpt_path}\n"
           f"  epoch={state.get('epoch', '?')}  "
-          f"best_val={state.get('best_val', float('nan')):.2f}%")
+          f"best_val={state.get('best_val', float('nan')):.2f}%  "
+          f"sign_inv={sign_inv}  dual_knn={dual_knn}  "
+          f"nch={net_nchannel}  layers={len(gnn_layers)}")
     return model
 
 

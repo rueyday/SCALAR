@@ -21,12 +21,94 @@ import numpy as np
 import torch
 
 sys.path.insert(0, 'tools'); sys.path.insert(0, 'third_party/ScalePluckerNet')
-from analyze_real_noise import load_keyframes, load_segments, read_db
-from eval_kitti_registration import gt_alignment_kitti
+from analyze_real_noise import load_segments, quat_to_R, read_db
+from eval_kitti_registration import load_kitti_gt, umeyama_sim3
 from eval_registration_gt import load_network, rot_err_deg, segments_to_plucker
 from lib.sim3_solver import Sim3Solver
 
 BASE = 'test_data/kitti'
+
+
+def submap_segments(db, kf_ids, min_nfnd=3, min_len=0.01, len_percentile=40,
+                    return_ref=False):
+    """Line segments of a submap, built from that span's keyframes ALONE.
+
+    A submap has to be exactly what a standalone session would have produced,
+    so nothing here may consult the rest of the map:
+
+      * membership is by OBSERVATION, not by proximity — a landmark is in the
+        submap only if a keyframe of this span actually saw it. Selecting by
+        distance to the trajectory would pull in lines that only the other
+        quarters ever observed.
+      * n_fnd is recounted within the span. The stored value accumulates over
+        the whole run, so a line seen once here but forty times elsewhere
+        would otherwise sail through the min_nfnd gate.
+      * the length percentile is taken over this span's own lines, not the
+        full map's.
+    """
+    kf_ids = set(kf_ids)
+    seen = {}
+    for kid, kf in db.get("keyframes", {}).items():
+        if int(kid) not in kf_ids:
+            continue
+        for lid in kf.get("lm_line_ids", []):
+            if lid is not None and lid >= 0:
+                seen[lid] = seen.get(lid, 0) + 1
+
+    lms = db.get("landmarks_line", {})
+    raw = []
+    for lid, n_local in seen.items():
+        if n_local < min_nfnd:
+            continue
+        lm = lms.get(lid) if lid in lms else lms.get(str(lid))
+        if lm is None:
+            continue
+        pw = lm.get("pos_w") or lm.get("pos")
+        if pw is None or len(pw) < 6:
+            continue
+        p1 = np.asarray(pw[:3], np.float64)
+        p2 = np.asarray(pw[3:6], np.float64)
+        ln = float(np.linalg.norm(p2 - p1))
+        if ln < min_len:
+            continue
+        rk = lm.get("ref_keyfrm", lm.get("1st_keyfrm", -1))
+        raw.append((ln, p1, p2, rk if rk is not None else -1))
+    if not raw:
+        empty = np.zeros((0, 3)), np.zeros((0, 3))
+        return empty + (np.zeros(0, np.int64),) if return_ref else empty
+    lens = np.array([r[0] for r in raw])
+    thr = np.percentile(lens, len_percentile) if len_percentile > 0 else 0.0
+    keep = [(p1, p2, rk) for ln, p1, p2, rk in raw if ln >= thr]
+    out = (np.array([k[0] for k in keep]), np.array([k[1] for k in keep]))
+    if return_ref:
+        return out + (np.array([k[2] for k in keep], np.int64),)
+    return out
+
+
+def gt_alignment_span(kf_ts, kf_c, times, pos, max_rmse):
+    """Umeyama SIM(3) of one span of keyframe centres onto KITTI GT.
+
+    Deliberately fitted per submap rather than once for the whole map. A
+    monocular map's scale drifts, so a single global SIM(3) leaves 9-28 m of
+    residual on these sequences while each quarter fits to a few metres — and
+    a per-span fit is also what the use case means: the submap arrives in its
+    own frame, with its own scale, and knows nothing about the rest of the run.
+    """
+    if len(kf_ts) < 8:
+        return None, f"only {len(kf_ts)} keyframes"
+    idx = np.searchsorted(times, kf_ts).clip(0, len(times) - 1)
+    idx_lo = (idx - 1).clip(0)
+    pick = np.where(np.abs(times[idx_lo] - kf_ts) < np.abs(times[idx] - kf_ts),
+                    idx_lo, idx)
+    ok = np.abs(times[pick] - kf_ts) < 0.05
+    if ok.sum() < 8:
+        return None, f"only {ok.sum()} timestamp matches"
+    s, R, t = umeyama_sim3(kf_c[ok], pos[pick][ok])
+    aligned = (s * (R @ kf_c[ok].T)).T + t
+    rmse = float(np.sqrt(((aligned - pos[pick][ok]) ** 2).sum(1).mean()))
+    if rmse > max_rmse:
+        return None, f"align RMSE {rmse:.2f} m"
+    return (s, R, t, rmse), None
 
 
 def main():
@@ -34,7 +116,14 @@ def main():
     ap.add_argument('ckpt')
     ap.add_argument('--seqs', default='06,07')
     ap.add_argument('--ref', default='lidarv3')
+    ap.add_argument('--query', default='camlines',
+                    help='query db suffix: <seq>_<suffix>.db. Use mono_lines '
+                         'for the camera-only maps, whose scale ambiguity is '
+                         'real rather than simulated by --scale')
     ap.add_argument('--quarters', type=int, default=4)
+    ap.add_argument('--max_rmse', type=float, default=8.0,
+                    help='drop a submap whose GT alignment is worse than this '
+                         '(m); catches spans where mono scale ran away')
     ap.add_argument('--corridor', type=float, default=40.0,
                     help='keep lines within this distance (m) of the '
                          'segment trajectory')
@@ -52,17 +141,21 @@ def main():
     model = load_network(args.ckpt, torch.device(dev))
     rows = []
     for seq in args.seqs.split(','):
-        qdb = read_db(os.path.join(BASE, f'{seq}_camlines.db'))
-        al, err = gt_alignment_kitti(qdb, seq, max_rmse=15.0)
-        if al is None:
-            print(f'{seq}: GT alignment failed ({err})')
+        qpath = os.path.join(BASE, f'{seq}_{args.query}.db')
+        if not os.path.exists(qpath):
+            print(f'{seq}: no {args.query} map, skip')
             continue
-        s_g, R_g, t_g = al[0], np.asarray(al[1]), np.asarray(al[2]).reshape(3)
-        kf_ts, kf_c = load_keyframes(qdb)
+        qdb = read_db(qpath)
+        gt_times, gt_pos = load_kitti_gt(seq)
+        # keyframe ids alongside centres, so a span can be turned back into the
+        # exact set of keyframes that built it
+        kf_id = np.array([int(k) for k in qdb.get("keyframes", {})])
+        kf_ts = np.array([float(v["ts"]) for v in qdb["keyframes"].values()])
+        kf_c = np.array([-quat_to_R(v["rot_cw"]).T
+                         @ np.asarray(v["trans_cw"], np.float64)
+                         for v in qdb["keyframes"].values()])
         order = np.argsort(kf_ts)
-        kf_c = kf_c[order]
-        q1f, q2f = load_segments(qdb, len_percentile=40)
-        mid = (q1f + q2f) / 2
+        kf_id, kf_ts, kf_c = kf_id[order], kf_ts[order], kf_c[order]
         r1, r2 = load_segments(
             read_db(os.path.join(BASE, 'lidar_lines',
                                  f'{seq}_{args.ref}.db')),
@@ -72,10 +165,21 @@ def main():
             lo = qi * n_kf // args.quarters
             hi = (qi + 1) * n_kf // args.quarters
             traj = kf_c[lo:hi]
-            d = np.linalg.norm(mid[:, None, :] - traj[None, :, :],
-                               axis=-1).min(1)
-            keep = d < args.corridor
-            q1, q2 = q1f[keep], q2f[keep]
+            al, err = gt_alignment_span(kf_ts[lo:hi], traj, gt_times, gt_pos,
+                                        args.max_rmse)
+            if al is None:
+                print(f'{seq} Q{qi + 1}: dropped ({err})')
+                continue
+            s_g, R_g = al[0], np.asarray(al[1])
+            t_g = np.asarray(al[2]).reshape(3)
+            q1, q2 = submap_segments(qdb, kf_id[lo:hi])
+            if len(q1) and args.corridor > 0:
+                # optional geometric trim, applied only to lines this span
+                # already owns — it can shrink the submap, never extend it
+                mid = (q1 + q2) / 2
+                near = np.linalg.norm(mid[:, None, :] - traj[None, :, :],
+                                      axis=-1).min(1) < args.corridor
+                q1, q2 = q1[near], q2[near]
             if len(q1) < 30:
                 print(f'{seq} Q{qi + 1}: only {len(q1)} lines, skip')
                 continue

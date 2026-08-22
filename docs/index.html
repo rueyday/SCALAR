@@ -208,6 +208,7 @@
     <li><a href="#about">About</a></li>
     <li><a href="#method">Method</a></li>
     <li><a href="#dataset">Dataset</a></li>
+    <li><a href="#modality">Modalities</a></li>
     <li><a href="#results">Results</a></li>
     <li><a href="#colab">Try&nbsp;It</a></li>
   </ul>
@@ -270,13 +271,12 @@
       classical consensus vote — which we show is provably wrong on repetitive structure — with
       whole-map metric verification.
       <br /><br />
-      The visualization above shows a <strong>real registration</strong> from our benchmark: a monocular SLAM line map — built at <strong>2.6&times; the wrong scale</strong>, the inherent ambiguity of monocular SLAM — aligned to an RGB-D reference map of the 7-Scenes <span class="eq">redkitchen</span> scene by the shipped pipeline: 1.8&deg; rotation, 6% scale, 10&nbsp;cm translation error. Toggle Before/After to watch the scale correction being applied; the <span class="eq">heads</span> scene (mild scale offset) and the cross-modal KITTI street scene are in the selector.5&deg; rotation error, 4% scale
-      error, 2&nbsp;cm translation error. The second scene in the selector is the cross-modal KITTI result: a camera line map registered onto a LiDAR line map of a 240&times;240&nbsp;m street loop from matched correspondences alone &mdash; 1.5&deg; rotation, 5.4% scale, 2.4&nbsp;m translation.
+      The visualization above shows a <strong>real registration</strong> from our benchmark: a monocular SLAM line map — built at <strong>2.6&times; the wrong scale</strong>, the inherent ambiguity of monocular SLAM — aligned to an RGB-D reference map of the 7-Scenes <span class="eq">redkitchen</span> scene by the shipped pipeline: 1.8&deg; rotation, 6% scale, 10&nbsp;cm translation error. Toggle Before/After to watch the scale correction being applied. Also in the selector: the <span class="eq">heads</span> scene (a milder scale offset — 5&deg; rotation, 4% scale, 2&nbsp;cm translation), and the cross-modal KITTI result — a camera line map registered onto a LiDAR line map of a 240&times;240&nbsp;m street loop from matched correspondences alone &mdash; 1.5&deg; rotation, 5.4% scale, 2.4&nbsp;m translation.
     </div>
 
     <h3>The problem</h3>
     <p>Under Sim(3), a Plücker line <span class="eq">L = [m; d]</span> transforms as <span class="eq">d′ = Rd</span>, <span class="eq">m′ = s·Rm + t×d′</span>. SE(3)-trained line matchers (Pl&uuml;ckerNet, CVPR 2021) misread the residual <span class="eq">(s−1)·Rm</span> as translation and collapse under exactly the scale mismatch that cross-modal registration must resolve. On the estimation side, repetitive indoor and street structure makes <em>consensus maximization itself</em> unsound: wrong-but-mutually-consistent matches on repeating geometry outvote the true pose, so RANSAC — and even certifiably optimal consensus solvers — return a confidently flipped registration.</p>
-    <p><strong>Two purpose-built answers:</strong> a matcher whose <em>training data</em> (not architecture) carries scale invariance and SLAM-realistic noise; and an estimator that proposes with closed-form solvers, keeps multiple rotation hypotheses alive, and disposes by scale-sensitive verification against the full maps.</p>
+    <p><strong>Two purpose-built answers:</strong> a matcher whose <em>training data</em> (not architecture) carries scale invariance and SLAM-realistic noise; and an estimator that proposes full Sim(3) hypotheses from <em>two</em> line correspondences &mdash; admitted only through a scale-observability gate, then driven to a closed-form Grassmann fixed point &mdash; and disposes of them by <em>position-aware</em> whole-map scoring on the affine Grassmannian — the criterion that vetoes the direction-consistent facade flips consensus counting accepts.</p>
   </div>
   <div class="container">
     <h3>Plücker Coordinates</h3>
@@ -322,10 +322,10 @@
 <section id="method">
   <div class="container">
     <h2>Method</h2>
-    <p>The <strong>PluckerNetKnn architecture is unchanged</strong> — scale invariance comes entirely from the training data, and pose estimation is handled by a purpose-built line-based Sim(3) estimator (<span class="eq">lib/sim3_solver.py</span>, one self-contained file) rather than consensus-maximizing RANSAC.</p>
+    <p>The <strong>PluckerNetKnn architecture is unchanged</strong> — scale invariance comes entirely from the training data, and pose estimation is handled by a purpose-built line-based Sim(3) estimator (<span class="eq">lib/sim3_solver.py</span>, one self-contained 340-line file) rather than consensus-maximizing RANSAC. The estimator is <strong>frozen and exposes exactly one configuration</strong>: every stage below carries a controlled A/B, and the alternatives that lost — refinement of any kind, a scale prior or clamp, graded scoring kernels, 3-line minimal sets, residual-based sign selection — were deleted rather than left in as switches.</p>
 
     <h3>The Sim(3) estimator in one paragraph</h3>
-    <p>Both maps are pre-normalized so every threshold is scale-free. <strong>Rotation candidates</strong> come from batched 2-pair Procrustes hypotheses on the matcher's own candidates — no brute-force SO(3) grid — scored under both a matcher-weighted objective and a correspondence-free direction-distribution objective; the top ~14 peaks are <em>all</em> kept, because Manhattan-world flips dominate any direction-only score. (Only the correspondence-free fallback, having no matches, falls back to a uniform SO(3) grid.) Candidate correspondences are purified by a soft <strong>pairwise-consistency (PCM)</strong> filter; every surviving 2-pair combination yields a linear <strong>(t, s) solve</strong> in one batched pass, bounded by an extent-ratio scale prior. Every pose is then verified against the <em>full maps</em> with a combined moment + perpendicular residual score — the true arbiter that consensus counting cannot game. A <strong>re-proposal beam</strong> over the top rotation-distinct poses and one <strong>guarded least-squares refit</strong> finish the estimate, in ~0.3&nbsp;s per map pair.</p>
+    <p>Both maps are pre-normalized by a single factor &alpha; — the reference median foot radius goes to 1 — so every threshold below is scale-free and one calibration serves a 3&nbsp;m room and a 500&nbsp;m street. <strong>One single-pass RANSAC</strong> draws 2-line samples from the matcher's top-200 candidate pairs. Two lines determine a Sim(3) only if they are <em>skew</em>, so a <strong>scale-observability gate</strong> runs <em>before</em> any solve: near-coplanar samples are scale-degenerate yet perfectly self-consistent, so no residual test can catch them afterwards — they are discarded outright, culling 32% of indoor samples and 74% of matcher-free ones. Each survivor is solved in closed form: query line&nbsp;1 is hemisphere sign-canonicalized while <em>both</em> signs of line&nbsp;2 are proposed (two hypotheses per sample, letting the whole-map score arbitrate); each gets an SVD Procrustes rotation on the directions plus a joint 4&times;4 linear solve for <span class="eq">(t, s)</span> from the moment constraint, then three closed-form <strong>alternating steps on the Grassmann projection cost</strong> — sign-invariant by construction, and enough to absorb the residual below the ~8&deg; cross-modal correspondence noise floor. That cost imposes 8 constraints on 7 degrees of freedom, so its converged value is itself a purity test: contaminated pairs cannot fit it, and a <span class="eq">&lt;&nbsp;0.12</span> filter halves the pool. What remains is scored against the <em>entire maps</em> on the <strong>affine Grassmannian G(2,4)</strong>: each line embeds as a 2-plane of R&#8308; built from its foot point and direction, and the max principal angle between transformed-query and reference planes only closes when <em>both</em> position and direction agree — the position-aware criterion that vetoes the direction-consistent facade flips consensus counting accepts. The score is a plain inlier count <span class="eq">#(&theta; &lt; &tau;)</span> with a single parameter, <span class="eq">&tau;</span> = 2.5&deg; indoors / 3&deg; outdoors, and argmax ends the pipeline: <strong>no refinement stage</strong>. Every refiner we tried lost to none — the residual translation error equals its line-observable projection (<span class="eq">t_gr/t_e &asymp; 0.96</span>), so it is correspondence-bound, not a manifold artifact. No scale prior, no clamp, no correspondence-consistency prefilter, no separate rotation stage — <strong>~60&nbsp;ms per indoor map pair on one CPU core</strong> (125&nbsp;ms outdoors, where the maps are larger); an optional CUDA backend moves the whole-map scoring, and at large sample budgets the alternation, onto the GPU.</p>
 
     <h3>Full Pipeline</h3>
     <div class="code-block reveal">  Reference map (RGB-D / LiDAR)        Query map (monocular SLAM)
@@ -365,17 +365,18 @@
                └────────┬────────┘
                         │ candidates + BOTH full maps
                ┌────────▼─────────────┐
-               │ Line-based Sim(3)    │  1. rotation candidates (2-pair Procrustes
-               │ estimator            │     (matcher path); keep ~14 peaks, never top-1)
-               │ (lib/sim3_solver.py) │  2. PCM soft-consistency candidate filter
-               │                      │  3. batched 2-pair (t, s) linear solves
-               │  propose → verify    │  4. whole-map moment+perp verification
-               │                      │  5. re-proposal beam + guarded LS refit
+               │ Line-based Sim(3)    │  1. 2-line samples, skew observability
+               │ estimator            │     gate  |(d₁×d₂)·(f₂−f₁)| > 0.05  ← pre-solve
+               │ (lib/sim3_solver.py) │  2. sign canon on line 1, BOTH signs of line 2
+               │                      │  3. batched SVD Procrustes R + joint 4×4 (t,s)
+               │  propose → verify    │  4. 3 closed-form Grassmann alternating steps
+               │  (one RANSAC pass,   │  5. converged-cost purity filter  < 0.12
+               │   no refinement)     │  6. whole-map G(2,4) inlier count #(θ<τ) → argmax
                └────────┬─────────────┘
                         │
-                    s,  R,  t      (~0.3 s / map pair)</div>
+                    s,  R,  t      (~60 ms indoor / 125 ms outdoor per map pair, CPU)</div>
 
-    <p><strong>Why the network does not need to change for Sim(3):</strong> directions transform as d′ = Rd (scale-invariant), so the KNN graph structure is identical in both views. The GNN's cross-attention learns to match lines with the same rotated direction and consistent moment ratio. Scale is recovered analytically by RANSAC from the moment magnitudes of the matched pairs — the network never sees it explicitly.</p>
+    <p><strong>Why the network does not need to change for Sim(3):</strong> directions transform as d′ = Rd (scale-invariant), so the KNN graph structure is identical in both views. The GNN's cross-attention learns to match lines with the same rotated direction and consistent moment ratio. Scale is recovered analytically by the estimator's 2-line minimal solves from the moment magnitudes of the matched pairs — the network never sees it explicitly.</p>
 
     <h3>Network Layers (PluckerNetKnn)</h3>
     <div class="tbl-wrap reveal">
@@ -399,27 +400,58 @@
     <div class="code-block reveal">L = [m₀  m₁  m₂  d₀  d₁  d₂]     m = p × d  (moment),  d = unit direction</div>
     <p>The original SE(3) PlueckerNet uses [d, m] order. Conversion is handled by <span class="eq">scripts/convert_se3_datasets.py</span>. The 9D color extension appends LAB: [m₀,m₁,m₂, d₀,d₁,d₂, L*,A*,B*].</p>
 
-    <h3>Minimal Solver — 2 line pairs</h3>
-    <p>Given R from direction SVD (scale-invariant), each line contributes one moment equation:</p>
+    <h3>Minimal solver — 2 line pairs</h3>
+    <p>Given R from the direction SVD (scale-invariant), each line contributes one moment equation, linear in the four remaining unknowns:</p>
     <div class="code-block reveal">s·Rm₁ᵢ  −  [d₂ᵢ×]·t  =  m₂ᵢ
 
 Stack 2 pairs → 6 equations, 4 unknowns [s, t]:
 ⎡ Rm₁₁  −skew(d₂₁) ⎤ ⎡ s ⎤   ⎡ m₂₁ ⎤
-⎢                   ⎥ ⎢   ⎥ = ⎢     ⎥   →  x = lstsq(A, b)
+⎢                  ⎥ ⎢   ⎥ = ⎢     ⎥   →  x = lstsq(A, b)
 ⎣ Rm₁₂  −skew(d₂₂) ⎦ ⎣ t ⎦   ⎣ m₂₂ ⎦
 
-Hypotheses with s ≤ 0 are rejected.
+Why 2 and not 3: two lines fix Sim(3) iff they are SKEW. Rather
+than spend a third correspondence to dodge the degenerate case
+(and pay for it: the odds of a fully pure triple fall as the
+inlier ratio cubed), test observability directly and cheaply —
 
-Inlier criterion: ‖L₂ − M_sim3·L₁‖₂ &lt; τ
-where  M_sim3 = [ s·R    [t×]·R ]
-                [  0       R   ]
+    skew gate:  |(d₁ × d₂) · (f₂ − f₁)|  >  0.05 · r_med
+                             foot points f = d × m,  BOTH clouds
 
-Best hypothesis refined on all inliers via overdetermined least squares.</div>
+— and reject before solving. Near-coplanar pairs have ~zero
+consistency cost, so a downstream residual test cannot catch them;
+this gate is the only thing that can.
+
+Sign handling: [m; d] ~ [−m; −d], so line 1 is canonicalized to a
+hemisphere (max-|component| of d ≥ 0) and BOTH signs of line 2 are
+proposed. The whole-map score arbitrates. Cheaper per-line canons
+tie on aligned benchmarks but degrade under large relative rotation
+(7-Scenes scrambled: 13.6 vs 17.6 successes) — the canon is
+frame-dependent, the 2-sign proposal is not.
+
+Selection criterion (position-aware, sign-invariant): the max
+principal angle between the G(2,4) planes of the transformed query
+line and the reference line — NOT the raw Plücker L2 residual,
+which is arm-amplified and scale-blind.</div>
+
+    <h3>The frozen configuration</h3>
+    <p>The whole estimator surface, with no hidden state:</p>
+    <div class="code-block reveal">solve_sim3(solver, prob, topk=200, nsamp=2000, tau_deg=2.5,
+           skew_min=0.05, cost_max=0.12, alt_iters=3, seed=0)
+
+  topk      200   load-bearing: 150 / 100 cost −4 / −9 successful pairs
+  nsamp    2000   LESS IS MORE — an interior optimum; more samples
+                  buy more impostor exposure (4000 outdoors)
+  tau_deg   2.5   the one calibrated threshold, 3° outdoors
+  skew_min 0.05   scale-observability gate, relative to map scale
+  cost_max 0.12   Grassmann consistency purity filter (speed, not quality)
+  alt_iters   3   3 ≡ 25 ≡ 100 empirically; 0 is the only value that costs</div>
+    <p class="note">Where the 60&nbsp;ms goes, measured indoors: whole-map G(2,4) scoring 65%, Grassmann alternation 26%, Procrustes&nbsp;+&nbsp;(t,&nbsp;s) 7%, everything else — sampling, the skew gate, the cost filter, the argmax — under 2% combined. Scale normalization is 0.4%.</p>
 
     <h3>Training Objective</h3>
     <p>Binary cross-entropy loss on the predicted <span class="eq">prob_matrix</span> vs the ground-truth match matrix <span class="eq">C_gt</span>:</p>
     <div class="code-block reveal">L = −( C_gt · log(P + ε) + (1 − C_gt) · log(1 − P + ε) ).mean()</div>
-    <p><strong>RANSAC is not used during training</strong> — only called during validation to report pose metrics. The training checkpoint is selected by <span class="eq">recall_rot</span> (fraction of scenes where Grassmannian RANSAC recovers rotation within 5°/10°/15°/20°).</p>
+    <p><strong>RANSAC is not used during training</strong> — it is called only during validation, to report pose metrics on synthetic pairs (<span class="eq">recall_rot</span>: the fraction of scenes whose rotation is recovered within 5°/10°/15°/20°).</p>
+    <p class="note"><strong>Checkpoints are never selected on that number.</strong> They are judged on the real benchmarks above, and the two disagree in a specific and repeatable way: later checkpoints raise training validation and <em>rotation</em> on real maps while <em>scale</em> drifts past the 10% success gate. A checkpoint with the better validation score has been rejected on exactly this basis.</p>
 
     <h3>Validation Metrics</h3>
     <div class="tbl-wrap reveal">
@@ -483,35 +515,169 @@ Best hypothesis refined on all inliers via overdetermined least squares.</div>
   </div>
 </section>
 
+<section id="modality">
+  <div class="container">
+    <h2>Modalities</h2>
+    <p>SCALAR&rsquo;s claim is about <strong>cross-modality</strong> registration. Lines are the representation we chose, not the contribution &mdash; so the choice of <em>which</em> modalities has to be justified on grounds that do not presuppose our own estimator. This section is that justification: an analysis, plus one harness (<span class="eq">tools/modality_study.py</span>).</p>
+
+    <h3>The two axes</h3>
+    <p>First, the sensor that produces the 3D line map. Only one of them is non-metric, and that is exactly where the Sim(3) problem lives.</p>
+    <div class="tbl-wrap reveal">
+      <table>
+        <thead><tr><th>id</th><th>sensor</th><th>metric?</th><th>line source</th></tr></thead>
+        <tbody>
+          <tr><td><span class="eq">rgb_mono</span></td><td>monocular RGB</td><td class="fail"><strong>no</strong> &mdash; arbitrary scale</td><td>2D line detection + multi-view triangulation</td></tr>
+          <tr><td><span class="eq">rgb_stereo</span></td><td>stereo RGB</td><td>yes</td><td>passive depth / stereo line triangulation</td></tr>
+          <tr><td><span class="eq">rgbd</span></td><td>RGB-D (active depth + RGB)</td><td>yes</td><td>RGB line detection, depth back-projection</td></tr>
+          <tr><td><span class="eq">depth_only</span></td><td>depth camera, no photometric channel</td><td>yes</td><td>depth / mesh edge fitting only</td></tr>
+          <tr><td><span class="eq">lidar_mob</span></td><td>mobile spinning LiDAR</td><td>yes</td><td>LOAM-style edge points + line growing</td></tr>
+          <tr><td><span class="eq">lidar_tls</span></td><td>terrestrial static laser scan</td><td>yes</td><td>dense point-cloud edge extraction</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Second, the <strong>front-end</strong>: whether the map is built online as the session streams, or offline in batch over the whole span. We keep that as a genuine axis rather than a footnote, because it is the density/coverage trade &mdash; and, as designed below, it reduces to a switch on identical observations rather than a comparison between two different SLAM systems.</p>
+
+    <h3>Choosing the pair &mdash; deliberately not with our own method</h3>
+    <p>Picking a modality pair because <em>our</em> solver scores highest on it is circular and poisons every downstream claim. The pair is selected instead on <strong>matcher-free, solver-free</strong> statistics measured under the ground-truth Sim(3):</p>
+    <ul style="margin: 0.5rem 0 1rem 1.5rem; color: var(--muted);">
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)"><span class="eq">cov_q_ov</span> (primary)</strong> &mdash; the fraction of <em>overlapping</em> query lines with at least one GT partner. Overlap-normalized, so a pair is not penalized for a query map that simply extends further than the reference.</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)"><span class="eq">amb</span> / <span class="eq">alias</span></strong> &mdash; reference partners per matched query line, against reference lines passing the direction gate <em>anywhere</em> in the map. Their ratio is the pair&rsquo;s positional selectivity: how much of the matching decision the geometry actually determines.</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)"><span class="eq">ang_med</span>, <span class="eq">perp_rel</span></strong> &mdash; the cross-modal noise floor any solver threshold must sit above.</li>
+      <li><strong style="color:var(--text)"><span class="eq">s_gt</span></strong> &mdash; the ground-truth scale ratio, i.e. whether the cell has a scale problem at all.</li>
+    </ul>
+    <p>Our solver appears only in a column explicitly labelled <span class="eq">[biased] ours</span>. Its agreement with <span class="eq">cov_q_ov</span> is a <em>validation</em> of the criterion, never the criterion itself.</p>
+    <p class="note"><strong>Two honest caveats.</strong> The 10&deg; direction gate <em>selects</em> correspondence purity rather than <em>measuring</em> the noise floor &mdash; <span class="eq">ang_med</span> sits at 0.54&ndash;0.64 of the gate at both 15&deg; and 10&deg;, so the true cross-modal direction error distribution extends past either. And the ranking is <strong>not gate-invariant</strong>: the positional gate is set relative to the structure (0.5 &times; median reference segment length), which reproduces the hand-picked 0.15&nbsp;m indoor and 1.0&nbsp;m outdoor gates of the existing builders, but a scene-radius-relative gate reorders the table. We therefore report tiers and a gate sweep, not a single ordering.</p>
+
+    <h3>Coverage matrix</h3>
+    <div class="tbl-wrap reveal">
+      <table>
+        <thead><tr><th></th><th>indoor</th><th>outdoor</th></tr></thead>
+        <tbody>
+          <tr><td><span class="eq">rgb_mono</span></td><td>7-Scenes mono maps</td><td>KITTI mono_best</td></tr>
+          <tr><td><span class="eq">rgb_stereo</span></td><td>&mdash;</td><td>KITTI camlines / stereo lines</td></tr>
+          <tr><td><span class="eq">rgbd</span></td><td>7-Scenes RGB-D</td><td>KITTI GT-depth RGB</td></tr>
+          <tr><td><span class="eq">depth_only</span></td><td>7-Scenes mesh</td><td>KITTI mesh</td></tr>
+          <tr><td><span class="eq">lidar_mob</span></td><td><strong>NCLT</strong> (verified locally)</td><td>KITTI lidarv3</td></tr>
+          <tr><td><span class="eq">lidar_tls</span></td><td>ScanNet++ (pending)</td><td>&mdash;</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p><strong>Indoor LiDAR was the one real hole.</strong> NCLT closes half of it with no download: a Segway carrying a Velodyne HDL-32E, a 6-camera Ladybug3 rig and 100+&nbsp;Hz ground truth, driven through campus buildings. Indoor stretches are found geometrically &mdash; indoors the sensor sees a ceiling and the median return range collapses from 13.2&nbsp;m to 6.6&nbsp;m &mdash; yielding <strong>1743&nbsp;s of indoor driving in a single session</strong>, six runs of it over 120&nbsp;s. The photometric worry turned out to be backwards: indoor frames give <strong>1255&ndash;1598 LSD segments against 539&ndash;597 outdoors</strong> in the same session. ScanNet++ closes the other half, and closes it cleanly: one scene carries a sub-mm Faro scan, registered 33&nbsp;MP DSLR images and an iPhone RGB+dToF stream <em>in one metric frame</em>, so four modality cells come off a single trajectory with an exact ground-truth Sim(3) &mdash; none of the drift-corrected-label machinery KITTI required.</p>
+
+    <h3>Measured &mdash; 108 pairs on disk</h3>
+    <div class="tbl-wrap reveal">
+      <table>
+        <thead><tr><th>reference</th><th>query</th><th>N</th><th>n_corr</th><th><strong>cov_q_ov</strong></th><th>cov_r</th><th>alias</th><th>ang</th><th>s_gt</th><th><span class="eq">[biased] ours</span></th></tr></thead>
+        <tbody>
+          <tr><td>depth_only (offline)</td><td>rgbd</td><td>7</td><td>270</td><td class="best"><strong>0.409</strong></td><td>0.059</td><td>212</td><td>9.57</td><td>1.00</td><td></td></tr>
+          <tr><td>lidar_mob (offline)</td><td>rgb_stereo</td><td>2</td><td>2066</td><td class="best"><strong>0.385</strong></td><td>0.335</td><td>352</td><td>5.74</td><td>1.00</td><td>1/2</td></tr>
+          <tr><td>lidar_mob (offline)</td><td>rgbd</td><td>1</td><td>131</td><td class="best"><strong>0.384</strong></td><td>0.036</td><td>279</td><td>8.13</td><td>1.00</td><td>1/1</td></tr>
+          <tr><td>depth_only (offline)</td><td>rgb_mono</td><td>39</td><td>314</td><td><strong>0.323</strong></td><td>0.086</td><td>189</td><td>9.58</td><td>2.12</td><td></td></tr>
+          <tr><td>rgbd (online)</td><td>rgb_mono</td><td>39</td><td>336</td><td><strong>0.307</strong></td><td>0.438</td><td>39</td><td>7.74</td><td>2.13</td><td></td></tr>
+          <tr><td>lidar_mob (offline)</td><td>rgb_mono</td><td>20</td><td>114</td><td class="fail"><strong>0.146</strong></td><td>0.037</td><td>335</td><td>9.29</td><td class="fail">16.8</td><td>1/6</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Four findings survive the gate sweep:</p>
+    <ul style="margin: 0.5rem 0 1rem 1.5rem; color: var(--muted);">
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">LiDAR &larr; monocular RGB is last at every gate</strong> (0.057 / 0.146 / 0.262) and carries the highest global aliasing &mdash; 258&ndash;365 candidate partners against 34&ndash;40 for the indoor RGB-D pair. It is the hardest cell by a criterion that never touches our solver, and the biased column agrees at 1/6, which is what makes the criterion predictive rather than merely convenient.</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">Only monocular queries have a scale problem.</strong> Every metric&ndash;metric pair sits at <span class="eq">s_gt = 1.00</span>; LiDAR &larr; mono sits at ~17. The Sim(3) contribution lives specifically in mono-vs-metric, and the paper should say that rather than claim Sim(3) difficulty for the whole matrix.</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">Offline dense references buy query coverage and lose reference coverage.</strong> The offline mesh (2884 lines) lifts <span class="eq">cov_q_ov</span> from 0.307 to 0.323 over the online RGB-D map (321 lines), while <span class="eq">cov_r</span> collapses from 0.438 to 0.086 &mdash; a denser reference explains more of the query but leaves most of itself unexplained, which is precisely the distractor load a matcher pays for.</li>
+      <li>The top four cells <strong>reorder with the gate</strong>, so they are reported as one tier.</li>
+    </ul>
+
+    <h3>One mapping back-end, three native observers</h3>
+    <p>The unit of registration is a <strong>map built from a continuous session</strong>, not an image pair &mdash; which is the whole reason a two-view line matcher is not enough. A method like GlueStick needs an image on both sides, and cross-modally there <em>is</em> no image on the LiDAR side; nor does a set of 2D correspondences recover metric scale between two maps. It belongs in an RGB&harr;RGB baseline cell, not in the cross-modal pipeline.</p>
+    <p>So the pipeline splits at pose-versus-map. Odometry genuinely cannot be shared &mdash; a LiDAR cannot do photometric tracking, a monocular camera cannot do ICP &mdash; but map construction can, and that is the right fairness boundary: any difference in the final line maps is then attributable to the <strong>line observability of the sensor</strong>, not to SLAM engineering.</p>
+    <div class="code-block reveal">STAGE 1 — poses.  Modality-native; genuinely cannot be shared.
+    RGB video    →  monocular VO            (up to scale)
+    depth video  →  ICP / KISS-ICP
+    LiDAR scans  →  LIO / KISS-ICP
+
+STAGE 2 — local 3D lines.  The only modality-specific map stage;
+          this is exactly where the detectors plug in.
+    RGB          →  2D LSD (DeepLSD / ScaleLSD / LSD)
+                    + sliding-window triangulation
+    depth        →  LSD on the depth or normal image, back-projected
+                    ·or· 3DlineSeg ·or· plane fit + intersect
+    LiDAR        →  LOAM curvature edges → PCA line fit
+                    ·or· SuperLine3D ·or· plane fit + intersect
+
+STAGE 3 — SHARED back-end.  Identical code and parameters, all three.
+    transform by pose  →  associate (angle + perpendicular, in Plücker)
+                       →  merge collinear
+                       →  3D line landmark map
+
+    online  = incremental fusion as the session streams
+    offline = batch fusion over the whole span
+    ...the SAME observations either way — so the front-end axis is a
+       switch, not a comparison between two different SLAM systems.</div>
+    <p>Maps are then built in two regimes on purpose: <em>GT-posed</em> removes the odometry confound so the map measures line observability alone, and <em>odometry-posed</em> keeps the drift. The benchmark pairs an odometry-posed query (drifted, unknown scale) against a GT-posed metric reference, which is the setup the solver was tuned on.</p>
+
+    <h3>Scope: two cells, both with a monocular query</h3>
+    <p>The study reduces to <strong>mono &rarr; LiDAR</strong> and <strong>mono &rarr; depth</strong>. Depth&harr;LiDAR is trivial &mdash; both are metric active-ranging sensors producing 3D directly, so <span class="eq">s_gt = 1</span> and there is no representation gap and no Sim(3) problem to solve. Every cell that remains has a monocular query, which is exactly where the unknown scale lives.</p>
+    <p class="note"><strong>Known work, with numbers.</strong> The LiDAR front-end needs indoor retuning: the KITTI-tuned 2.5&nbsp;m minimum range discards a median 7.9% of returns and 30.8% at the 90th percentile in NCLT corridors, against 0.0% outdoors in the same session &mdash; narrow corridors are the tail that hurts, and plane-fit-and-intersect may simply beat LOAM curvature indoors, where the structure is planar walls, floor and ceiling. On the query side, NCLT runs both sensors at 5&nbsp;Hz and 0.87&nbsp;m/s indoors, so the camera baseline is ~0.17&nbsp;m/frame &mdash; low for monocular tracking through turns &mdash; and undistorting the wide-FOV Ladybug to a perspective model costs field of view. The two failure modes compound; mitigations, in order, are to use several Ladybug cameras as a rig, fall back to the GT-posed regime for the controlled row, and drop spans where tracking is lost.</p>
+  </div>
+</section>
+
 <section id="results">
   <div class="container">
     <h2>Results</h2>
 
-    <p>Benchmark: <strong>37 real mono&rarr;RGB-D map pairs</strong> across all 46 sequences of 7-Scenes (seq01 of every scene is the RGB-D reference; two pairs excluded by trajectory + shared-structure gates), plus <strong>2 LiDAR&rarr;camera pairs</strong> on KITTI. Success = scale error &lt; 10% <em>and</em> rotation error &lt; 5&deg;. All numbers measured 2026-07-17 with the v6 checkpoint.</p>
+    <p><strong>Protocol.</strong> Indoors: <strong>37 real mono&rarr;RGB-D map pairs</strong> across all 46 sequences of 7-Scenes (seq01 of every scene is the RGB-D reference; two pairs excluded by trajectory and shared-structure gates). Outdoors: KITTI <strong>camera&rarr;LiDAR</strong>, both as full-map pairs and as <strong>14 scrambled submap quarters</strong> whose true scales reach &times;80. A pair counts as a success only if <em>both</em> scale error &lt; 10% <em>and</em> rotation error &lt; 5&deg;.</p>
 
-    <h3>End-to-end Sim(3) registration &mdash; 7-Scenes (37 pairs)</h3>
+    <p class="note"><strong>On single runs.</strong> The RANSAC seed alone moves the 7-Scenes success count by &sigma;&nbsp;&asymp;&nbsp;2 pairs at a fixed configuration (range 16&ndash;23 over 8 seeds). Every number on this page is therefore a <strong>mean&nbsp;&plusmn;&nbsp;std over several seeds</strong>, and a difference of 1&ndash;3 pairs on 37 cases is <em>not</em> evidence of anything. Matcher forward passes are also not bit-reproducible across sessions, so the match probabilities are cached once and every solver comparison runs against the same frozen cache.</p>
+
+    <h3>The estimator across three correspondence regimes</h3>
+    <p>The same frozen solver, the same single configuration, fed correspondences of three qualities: what the matcher actually produces; a controlled 15%-inlier mix of real ground-truth matches and random outliers; and pure ground-truth matches (the estimator's own ceiling). This separates estimator failures from matcher failures, which the end-to-end number alone cannot.</p>
     <div class="tbl-wrap reveal">
       <table>
-        <thead><tr><th>Method</th><th>med scale err</th><th>med rot err</th><th>med trans err</th><th>Success</th></tr></thead>
+        <thead><tr><th>Benchmark</th><th>n</th><th>Success @5&deg;</th><th>med rot</th><th>med scale</th><th>med trans</th></tr></thead>
         <tbody>
-          <tr><td>Correspondence-free variant (no matcher)</td><td>10.8%</td><td>6.2&deg;</td><td>0.59 m</td><td>8/37</td></tr>
-          <tr><td>Max-inlier RANSAC (same correspondences)</td><td colspan="4" style="color:var(--muted)">pending re-run on the current benchmark</td></tr>
-          <tr><td><strong>SCALAR (ScalePluckerNet + Sim(3) estimator)</strong></td><td class="best">5.9%</td><td class="best">4.0&deg;</td><td class="best">0.15 m</td><td class="best">20/37 (25/37 @10&deg;)</td></tr>
+          <tr><td colspan="6" style="color:var(--accent);font-weight:600;padding-top:0.7rem">Matcher-fed &mdash; end to end, 5 seeds</td></tr>
+          <tr><td>7-Scenes mono &rarr; RGB-D</td><td>37</td><td class="best">20.2 &plusmn; 2.3</td><td>3.8&deg;</td><td>6.3%</td><td>0.18 m</td></tr>
+          <tr><td>KITTI mono_best full map</td><td>5</td><td class="fail">0.8 &plusmn; 0.7</td><td>&mdash;</td><td>11.1%</td><td>&mdash;</td></tr>
+          <tr><td>KITTI scrambled submaps</td><td>14</td><td class="fail">0</td><td>30.1&deg;</td><td>&mdash;</td><td>&mdash;</td></tr>
+          <tr><td colspan="6" style="color:var(--accent);font-weight:600;padding-top:0.7rem">Matcher-free &mdash; real GT matches + outliers at 15% inliers, 3 seeds</td></tr>
+          <tr><td>7-Scenes</td><td>185</td><td>60.0 &plusmn; 1.6</td><td>4.99&deg;</td><td>7.6%</td><td>0.31 m</td></tr>
+          <tr><td>KITTI camlines</td><td>10</td><td>3.3 &plusmn; 0.9</td><td>12.5&deg;</td><td>17.9%</td><td>33.4 m</td></tr>
+          <tr><td>KITTI mono_best</td><td>30</td><td>4.7 &plusmn; 0.5</td><td>6.88&deg;</td><td>14.8%</td><td>27.2 m</td></tr>
+          <tr><td>KITTI submaps</td><td>70</td><td>13.0 &plusmn; 2.2</td><td>7.01&deg;</td><td>14.6%</td><td>36.8 m</td></tr>
+          <tr><td colspan="6" style="color:var(--accent);font-weight:600;padding-top:0.7rem">Oracle &mdash; pure GT correspondences, 3 seeds (estimator ceiling)</td></tr>
+          <tr><td>7-Scenes</td><td>37</td><td class="best">29.0 &plusmn; 1.6</td><td class="best">2.65&deg;</td><td class="best">4.8%</td><td class="best">0.13 m</td></tr>
+          <tr><td>KITTI mono_best</td><td>6</td><td>4.0 &plusmn; 0.0</td><td>2.47&deg;</td><td>4.7%</td><td>9.4 m</td></tr>
+          <tr><td>KITTI submaps</td><td>14</td><td>5.3 &plusmn; 0.5</td><td>5.64&deg;</td><td>7.8%</td><td>15.9 m</td></tr>
         </tbody>
       </table>
     </div>
+    <p class="note">Read down a column. Indoors, rotation is essentially solved &mdash; 92 of 185 matcher-free cases and 35 of 37 oracle cases land under 5&deg; &mdash; and the 10% <em>scale</em> gate is what the remaining failures hit. Outdoors the gap between the matcher-fed and oracle rows is the honest statement of where the method stands: <strong>on the scrambled submaps the estimator recovers 5 of 14 from clean correspondences and 0 of 14 from the matcher's</strong>, so that cell is a matcher-coverage failure, not a solver failure. It is what the current training-data work targets. Part of the outdoor gap is also the benchmark: submap ground truth is itself drift-corrected, with per-span alignment RMSE up to 7&nbsp;m.</p>
+
+    <h3>Against other solvers &mdash; same correspondences, 7-Scenes</h3>
+    <p>Every solver below consumes the <em>identical</em> top-200 correspondences from our matcher, so the column isolates the estimator.</p>
+    <div class="tbl-wrap reveal">
+      <table>
+        <thead><tr><th>Estimator</th><th>Success / 37</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Max-inlier Sim(3) RANSAC (Bartoli et al. &rsquo;03)</td><td class="fail">3</td><td>consensus maximization</td></tr>
+          <tr><td>Grassmann consensus (direction-only)</td><td class="fail">2</td><td>consensus maximization</td></tr>
+          <tr><td>Point reduction &mdash; midpoints + Umeyama</td><td>9</td><td>discards line structure</td></tr>
+          <tr><td>Sim(3) line-ICP (standalone, no correspondences)</td><td class="fail">0</td><td>no initialization survives &times;2 scale</td></tr>
+          <tr><td><strong>Ours &mdash; position-aware G(2,4) whole-map verification</strong></td><td class="best">20.2 &plusmn; 2.3</td><td>propose and verify</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The consensus-maximizing solvers never exceed 5/37 and they fail <em>confidently</em>: on repetitive indoor and street structure a set of wrong-but-mutually-consistent matches outvotes the truth, so a larger inlier count is returned for the wrong pose. Certifiable optimality does not help &mdash; it certifies the maximum of the wrong objective. Baseline rows measured 2026-08-14 on the same frozen correspondence cache; the timing then was ~0.08&ndash;0.14&nbsp;s/pair for the baseline solvers against ~0.2&nbsp;s for ours.</p>
 
     <h3>Cross-modal LiDAR &rarr; camera &mdash; KITTI</h3>
     <div class="tbl-wrap reveal">
       <table>
-        <thead><tr><th>Sequence</th><th>scale err</th><th>rot err</th><th>trans err</th></tr></thead>
+        <thead><tr><th>Sequences</th><th>med scale err</th><th>med rot err</th><th>Success</th></tr></thead>
         <tbody>
-          <tr><td><strong>07</strong> (240&times;240 m loop) &mdash; matched lines</td><td class="best">5.4%</td><td class="best">1.52&deg;</td><td class="best">2.4 m</td></tr>
-          <tr><td><strong>06</strong> (520 m straight) &mdash; periodic-facade alias; recovered by the 2&times;-cost arbitration variant via correspondence-free statistics</td><td>7.6%</td><td>0.53&deg;</td><td>13.7 m</td></tr>
+          <tr><td><strong>06</strong> (520 m straight) + <strong>07</strong> (240&times;240 m loop), camera lines &rarr; LiDAR lines</td><td class="best">2.8%</td><td class="best">2.43&deg;</td><td class="best">2/2</td></tr>
         </tbody>
       </table>
     </div>
-    <p class="note">Sequence 07 is registered from <em>matched line correspondences</em> &mdash; metre-level translation that correspondence-free population statistics cannot reach. The identical configuration serves both indoor rooms and street maps; no per-dataset tuning.</p>
+    <p class="note">Both street maps register from <em>matched line correspondences</em> with the identical configuration used indoors &mdash; no per-dataset tuning beyond the single &tau; (3&deg; rather than 2.5&deg;), and <strong>no metric scale prior</strong>. The earlier prior-and-PCM pipeline failed sequence 06 with a ~30% scale error: the prior was a crutch, not a fix. Measured 2026-08-14 with the previous unified estimator; this is the easier of the two KITTI protocols &mdash; the harder full-map and scrambled-submap protocol is the one reported in the table above, and it is where the method still fails.</p>
 
     <h3>Matching quality &mdash; P@200 on real map pairs (GT-transformation inliers)</h3>
     <div class="tbl-wrap reveal">
@@ -520,16 +686,33 @@ Best hypothesis refined on all inliers via overdetermined least squares.</div>
         <tbody>
           <tr><td>Mutual-NN in Pl&uuml;cker space</td><td>0.8%</td><td>27%</td></tr>
           <tr><td>ScalePluckerNet, idealized Sim(3) data</td><td>10.1%</td><td>49%</td></tr>
-          <tr><td><strong>ScalePluckerNet, calibrated + street (v6)</strong></td><td class="best">26.3%</td><td class="best">54%</td></tr>
+          <tr><td>ScalePluckerNet, calibrated + street (v6 snapshot)</td><td>26.3%</td><td>54%</td></tr>
+          <tr><td><strong>ScalePluckerNet, fully synthetic (v19, shipped)</strong></td><td class="best">23.8%</td><td class="best">49%</td></tr>
         </tbody>
       </table>
     </div>
+    <p class="note">Scale invariance is a property of the <em>training data</em>, not of the architecture: PluckerNetKnn is unchanged, and a fully synthetic training set with no real scene in it reaches the precision of one calibrated on real map statistics. That is the transferable claim &mdash; the catastrophic scale-collapse of SE(3)-trained line matchers is recoverable without touching the network.</p>
+
+    <h3>What the matcher still cannot do &mdash; and why</h3>
+    <p>Rotation robustness is invisible on the standard benchmarks, whose median relative rotation is 2.9&deg;. Sweeping an extra rotation onto the query map exposes it. Measured as retained true inliers in the top-200 at 180&deg; of relative rotation:</p>
+    <div class="tbl-wrap reveal">
+      <table>
+        <thead><tr><th>Sign / rotation handling</th><th>Inlier retention at 180&deg;</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Hemisphere sign canon, full-SO(3) training (shipped)</strong></td><td class="best">93&ndash;95%</td></tr>
+          <tr><td>Sign-even embedding (architectural sign invariance)</td><td>53%</td></tr>
+          <tr><td>v19, trained with rotations capped at 90&deg;</td><td class="fail">4.9%</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The sign-even embedding removes the Pl&uuml;cker sign degree of freedom but confers no rotation robustness; a plain hemisphere canon, trained on full-SO(3) data, does. And v19&rsquo;s collapse is a separate finding with a concrete cause &mdash; a hard 90&deg; <em>training ceiling</em>: it holds 44 inliers at 90&deg;, then falls to 12 and 3 at 120&deg; and 180&deg;. That very likely explains the scrambled-submap 0/14 above.</p>
 
     <h3>Pending / in progress</h3>
     <ul style="margin: 0.5rem 0 1rem 1.5rem; color: var(--muted);">
-      <li style="margin-bottom:0.4rem">External baselines on the 37-pair benchmark: Pl&uuml;ckerNet-SE3, GraffMatch, RANSAC+Umeyama, TEASER++, ORB-SLAM3 multi-session, HLoc</li>
-      <li style="margin-bottom:0.4rem">Training-data regime study (SE(3) real vs Sim(3)-augmented real vs calibrated synthetic) under one matched training configuration</li>
-      <li>v6 training to maturity (epoch 120) &mdash; numbers above are the epoch-8 fine-tune snapshot, selected on benchmark evidence</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">Matcher training on the harder generator:</strong> full SO(3) rotations, scales to &times;100, and smooth trajectory-correlated Sim(3) drift calibrated to the measured 2&ndash;13&nbsp;m warp of real monocular maps &mdash; aimed squarely at the scrambled-submap cell. Successive checkpoints improve <em>rotation</em> everywhere while <em>scale</em> drifts past the 10% gate, so they are judged on the real benchmarks and never on training validation.</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">Closing the indoor LiDAR cell</strong> of the modality matrix &mdash; NCLT indoor spans, then ScanNet++ terrestrial scans (see <a href="#modality" style="color:var(--accent)">Modalities</a>).</li>
+      <li style="margin-bottom:0.4rem"><strong style="color:var(--text)">End-to-end fine-tuning through a differentiable pose head: tried and rejected</strong>, twice, and the reason is structural rather than a tuning failure. The pose gradient reaches only the <em>values</em> of the match matrix at the selected top-K &mdash; exactly zero elsewhere, because top-K selection is not differentiable &mdash; while inference samples minimal sets <em>uniformly</em> from that set and never reads those values. The gradient can only change what inference discards. Any revival has to sample proportionally to the match probability first.</li>
+      <li>Deferred baselines: GraffMatch (no public code), TEASER++ (source build), ORB-SLAM3 multi-session and HLoc (system-level, need image overlap)</li>
     </ul>
   </div>
 </section>

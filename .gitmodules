@@ -5,3 +5,7 @@
 [submodule "Structure-PLP-SLAM"]
 	path = third_party/Structure-PLP-SLAM
 	url = https://github.com/rueyday/Structure-PLP-SLAM
+
+[submodule "PlueckerNet"]
+	path = third_party/PlueckerNet
+	url = https://github.com/Liumouliu/PlueckerNet.git

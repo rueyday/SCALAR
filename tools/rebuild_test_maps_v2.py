@@ -73,6 +73,10 @@ def log(msg):
 
 def run_slam(seq_dir: Path, cfg: Path, out_db: Path) -> bool:
     env = dict(os.environ)
+    # the binary's baked RUNPATH predates the 2026-07-18 move to
+    # third_party/ — point the loader at the moved lib dir explicitly
+    env["LD_LIBRARY_PATH"] = (str(SLAM_DIR / "build" / "lib") + ":"
+                              + env.get("LD_LIBRARY_PATH", ""))
     env.pop("DEEPLSD_SERVER", None)
     if USE_DEEPLSD:
         env["DEEPLSD_SERVER"] = DEEPLSD_EP

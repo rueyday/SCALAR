@@ -6,7 +6,7 @@
 #   Step 1  Export DA3 metric depth for SEQ01  (makes it RGB-D)
 #   Step 2  RGB-D SLAM on SEQ01               → seq01_metric.db
 #   Step 3  Mono SLAM on SEQ02                → seq02_map.db
-#   Step 4  ScalePluckerNet SIM3 registration  → scale + rotation + translation
+#   Step 4  third_party/ScalePluckerNet SIM3 registration  → scale + rotation + translation
 #
 # Usage:
 #   bash run_pipeline.sh [--dataset replica|7scenes] [--out_dir DIR] SEQ01_DIR SEQ02_DIR
@@ -19,11 +19,11 @@
 set -e
 REPO="$(cd "$(dirname "$0")" && pwd)"
 PYTHON=/home/rueyday/miniconda3/envs/depth_anything/bin/python
-SLAM_BUILD="$REPO/Structure-PLP-SLAM/build"
-SLAM_DIR="$REPO/Structure-PLP-SLAM"
+SLAM_BUILD="$REPO/third_party/Structure-PLP-SLAM/build"
+SLAM_DIR="$REPO/third_party/Structure-PLP-SLAM"
 VOCAB="$SLAM_DIR/orb_vocab/orb_vocab.dbow2"
 # Override with:  CKPT=/path/to/checkpoint.pth bash run_pipeline.sh ...
-CKPT="${CKPT:-$REPO/ScalePluckerNet/output/synthetic/synthetic-v3/best_val_checkpoint.pth}"
+CKPT="${CKPT:-$REPO/third_party/ScalePluckerNet/output/synthetic/synthetic-v3/best_val_checkpoint.pth}"
 
 # ── Parse arguments ───────────────────────────────────────────────────────────
 DATASET="replica"
@@ -115,12 +115,12 @@ echo "------------------------------------------------------------"
     -p "$MAP_SEQ02"
 rm -f frame_trajectory.txt keyframe_trajectory.txt track_times.txt
 
-# ── Step 4: ScalePluckerNet SIM3 registration ─────────────────────────────────
+# ── Step 4: third_party/ScalePluckerNet SIM3 registration ─────────────────────────────────
 echo ""
-echo "[ Step 4 ] ScalePluckerNet SIM3 registration"
+echo "[ Step 4 ] third_party/ScalePluckerNet SIM3 registration"
 echo "------------------------------------------------------------"
 cd "$REPO"
-$PYTHON ScalePluckerNet/register.py \
+$PYTHON third_party/ScalePluckerNet/register.py \
     --db_src "$MAP_SEQ02" \
     --db_tgt "$MAP_SEQ01" \
     --checkpoint "$CKPT" \
