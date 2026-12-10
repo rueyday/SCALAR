@@ -1,0 +1,11 @@
+shipped          n 84  top300 correct: median 0 mean 18.4  zero 43  >=10 27 | top1000 median 8 mean 51.5 | ref lines median 2320
+pr6k32m_len      n 84  top300 correct: median 1 mean 23.7  zero 41  >=10 25 | top1000 median 3 mean 64.1 | ref lines median 3200
+pr6k32m_len_b1200 n 84  top300 correct: median 0 mean 19.2  zero 47  >=10 26 | top1000 median 4 mean 51.5 | ref lines median 1200
+pr6k32m_len_b2000 n 84  top300 correct: median 0 mean 21.2  zero 45  >=10 24 | top1000 median 5 mean 58.9 | ref lines median 2000
+v1m_len_b1200    n 84  top300 correct: median 0 mean 19.2  zero 42  >=10 27 | top1000 median 6 mean 59.3 | ref lines median 1200
+v1m_len_b2000    n 84  top300 correct: median 0 mean 18.0  zero 44  >=10 27 | top1000 median 8 mean 52.0 | ref lines median 2000
+  pr6k32m_len vs shipped, top300 correct per pair: more 28 / fewer 19
+  pr6k32m_len_b1200 vs shipped, top300 correct per pair: more 25 / fewer 21
+  pr6k32m_len_b2000 vs shipped, top300 correct per pair: more 23 / fewer 23
+  v1m_len_b1200 vs shipped, top300 correct per pair: more 26 / fewer 18
+  v1m_len_b2000 vs shipped, top300 correct per pair: more 18 / fewer 14

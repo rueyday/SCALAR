@@ -1,0 +1,122 @@
+% One-page project proposal, IEEE conference format -- single self-contained file
+% (TikZ figure, inline bibliography). Overleaf: pdfLaTeX.
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,bm,xcolor,tikz,cite}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\definecolor{navy}{HTML}{0B2A4A}\definecolor{cq}{HTML}{E8590C}\definecolor{cr}{HTML}{2456A4}
+\definecolor{cm}{HTML}{1A9E6E}\definecolor{cs}{HTML}{9466C9}
+\newcommand{\Sim}{\mathrm{Sim}(3)}\newcommand{\SE}{\mathrm{SE}(3)}
+\pagestyle{empty}
+
+\begin{document}
+% Fig. 1 directly under the title block (a figure* float cannot appear on page 1 in IEEEtran).
+\newsavebox{\figbox}
+\sbox{\figbox}{\scalebox{0.86}{\begin{tikzpicture}[font=\scriptsize, >={Stealth[length=4pt]},
+  box/.style={font=\scriptsize, draw=#1, fill=#1!8, rounded corners=2pt, align=center, inner sep=3pt, line width=0.6pt, minimum height=2.0cm},
+  lbl/.style={font=\scriptsize\itshape, text=black!65, align=center}]
+  % query map: monocular SLAM, unknown scale (small, rotated)
+  \begin{scope}[shift={(0.3,0.25)}, rotate=25, scale=0.36]
+    \foreach \a/\b in {{(0,0)/(2,0)},{(2,0)/(2,1.6)},{(0,0)/(0,1.6)},{(0,1.6)/(2,1.6)},{(0.6,0)/(0.6,1.0)},{(1.3,0.5)/(1.8,0.5)},{(0.2,1.2)/(1.0,1.9)}}
+      \draw[cq, line width=0.9pt] \a -- \b;
+  \end{scope}
+  \node[lbl, anchor=west] at (1.25,0.6) {monocular SLAM\\map (scale ?)};
+  % reference map: metric (large)
+  \begin{scope}[shift={(0.1,-1.75)}, scale=0.55]
+    \foreach \a/\b in {{(0,0)/(2,0)},{(2,0)/(2,1.6)},{(0,0)/(0,1.6)},{(0,1.6)/(2,1.6)},{(0.6,0)/(0.6,1.0)},{(1.3,0.5)/(1.8,0.5)},{(-0.3,0.8)/(0.0,0.8)},{(2.0,1.0)/(2.5,1.4)}}
+      \draw[cr, line width=0.9pt] \a -- \b;
+  \end{scope}
+  \node[lbl, anchor=west] at (1.55,-1.0) {metric map\\(LiDAR, TLS, CAD)};
+  % matcher
+  \node[box=cm, text width=4.3cm, anchor=west] (enc) at (4.45,-0.35) {%
+    \textbf{$\boldsymbol{\Sim}$-invariant matcher}\\[2pt]
+    line cloud as a graph: inter-line \emph{angles}\\ over \emph{rank}-defined neighbourhoods\\ (no lengths, no units, no sign)\\[2pt]
+    $\Downarrow$ learned matching $\Downarrow$\\ soft correspondences $P$};
+  \draw[->, cq, thick] (3.75,0.45) -- (enc.west|-0,0.15);
+  \draw[->, cr, thick] (3.75,-1.05) -- (enc.west|-0,-0.85);
+  % solver
+  \node[box=cs, text width=5.6cm, right=0.6cm of enc] (sol) {%
+    \textbf{Grassmannian RANSAC}\\[2pt]
+    line $(\mathbf d,\mathbf f)\mapsto\operatorname{span}\{[\mathbf d;0],[\mathbf f;1]\}\in G(2,4)$\\[2pt]
+    2-line samples from $P$ $\to$ $(s,R,t)$ for each sign pattern;\\ non-skew (degenerate) pairs screened\\[2pt]
+    score: whole-map inliers by \emph{principal angle}};
+  \draw[->, thick, black!70] (enc) -- node[above, lbl]{$P$} (sol);
+  % output
+  \node[box=navy, right=0.6cm of sol, text width=2.3cm] (out) {$\hat s,\hat R,\hat t$\\[2pt] query map aligned\\ to the metric map};
+  \draw[->, thick, black!70] (sol) -- (out);
+\end{tikzpicture}}}
+\makeatletter
+\let\oldmaketitle\@maketitle
+\renewcommand{\@maketitle}{\oldmaketitle\vspace{-10pt}
+  \begin{center}
+\usebox{\figbox}\\[3pt]
+  \parbox{\textwidth}{\footnotesize Fig.~1.\ \ Proposed pipeline: a scale-free monocular line map is registered to a metric map of
+  another sensor from line geometry alone.}
+  \end{center}\vspace{-6pt}}
+\makeatother
+\setcounter{figure}{1}
+
+\title{Scale-Aware Cross-Modal Map Registration from Line Geometry}
+\author{\IEEEauthorblockN{Ruey}
+\IEEEauthorblockA{University of Michigan, Ann Arbor, MI, USA}}
+\maketitle
+\thispagestyle{empty}
+
+\begin{abstract}
+We propose $\Sim$ registration of a monocular SLAM line map (unknown scale) to a metric map from another sensor, from
+line geometry alone. We will develop (i)~a $\Sim$-invariant line representation built from the graph relations of a line
+cloud, and (ii)~a Grassmannian RANSAC that handles the sign ambiguity and skew degeneracy of lines.
+\end{abstract}
+
+
+
+\section{Problem and Motivation}
+Maps of one place built by different sensors must share a frame to be fused. Two gaps make this hard: \emph{appearance} (image descriptors have no counterpart in a scan or CAD model) and \emph{scale}
+(a monocular map is known only up to a drifting scale~\cite{strasdat2010scale}). Cross-modal methods either localize one
+image against a metric cloud, taking scale from it~\cite{cattaneo2019cmrnet,li20232d3dmatr}, or register clouds in $\SE$;
+SLAM map merging estimates $\Sim$ only via image covisibility within one modality~\cite{campos2021orbslam3}; metric depth
+networks~\cite{yang2024depthanythingv2} are costly and only approximately metric. We therefore target \textbf{map-to-map
+$\Sim$ registration} (rotation, translation \emph{and} scale) without initialization.
+
+\textit{Why lines.} Lines are seen by every modality: building edges appear as image edges, scan creases and CAD edges, and
+monocular line SLAM produces them natively~\cite{shu2023plpslam}. Points do not: sparse SLAM and dense laser points sample different places. Lines carry \emph{direction}, which constrains rotation, and two skew lines give 8
+constraints for the 7 DoF of $\Sim$, a two-correspondence minimal sample~\cite{bartoli2004line}. Line registration so far
+is $\SE$-only~\cite{liu2021plueckernet,lusk2023graffmatch,shin2025registration}.
+
+\section{Aim 1: A $\Sim$-Invariant Line Representation}
+Descriptors built from lengths change when a map is rescaled, and learned line matchers such as
+PlueckerNet~\cite{liu2021plueckernet} are $\SE$-only and depend on the Pl\"ucker sign, which is arbitrary for real segments.
+We will treat a line cloud as a \emph{graph} and describe each line only by its relations to its neighbours: inter-line
+angles, over neighbourhoods defined by \emph{rank} rather than radius (a ranking needs no units), through sign-free
+functions. The input is then $\Sim$-invariant by construction, so a matcher can be trained on synthetic scenes~\cite{mayer2018synthetic}.
+
+\section{Aim 2: A Grassmannian RANSAC for $\Sim$}
+A length inlier tolerance must grow with the estimated scale under $\Sim$, which favours oversized hypotheses. We will
+develop a RANSAC on the Grassmannian: each line (direction $\mathbf d$, foot point $\mathbf f$) is the 2-plane
+$\operatorname{span}\{[\mathbf d;0],[\mathbf f;1]\}\in G(2,4)$, and hypotheses are scored by principal angles. It targets
+two line-specific problems. \emph{Sign ambiguity:} a segment's sign is arbitrary, so a 2-line sample has several sign
+patterns and pose solutions, which the sign-free subspace view lets us enumerate. \emph{Skew degeneracy:} parallel or
+intersecting pairs leave rotation or scale unobservable and must be screened. Whole-map scoring also guards against $180^\circ$ aliases on repetitive structure~\cite{forsgren2024groupk}.
+
+\section{Evaluation Plan}
+Monocular SLAM maps against metric references indoors (ScanNet++), outdoors (Oxford Spires) and on spacecraft (SISIFOS). Baselines: RANSAC, ICP and TEASER++~\cite{yang2020teaser}; metrics:
+rotation, scale and translation error, and runtime.
+
+{\scriptsize
+\begin{thebibliography}{99}\setlength{\itemsep}{-1pt}
+\bibitem{strasdat2010scale} H.~Strasdat \emph{et al.} Scale drift-aware large scale monocular SLAM. \emph{RSS}, 2010.
+\bibitem{cattaneo2019cmrnet} D.~Cattaneo \emph{et al.} CMRNet: Camera to LiDAR-map registration. \emph{ITSC}, 2019.
+\bibitem{li20232d3dmatr} M.~Li \emph{et al.} 2D3D-MATR: 2D-3D matching transformer for detection-free registration between images and point clouds. \emph{ICCV}, 2023.
+\bibitem{campos2021orbslam3} C.~Campos \emph{et al.} ORB-SLAM3: An accurate open-source library for visual, visual-inertial and multi-map SLAM. \emph{IEEE T-RO}, 37(6), 2021.
+\bibitem{yang2024depthanythingv2} L.~Yang \emph{et al.} Depth Anything V2. \emph{NeurIPS}, 2024.
+\bibitem{shu2023plpslam} F.~Shu \emph{et al.} Structure PLP-SLAM: Efficient sparse mapping and localization using point, line and plane for monocular, RGB-D and stereo cameras. \emph{ICRA}, 2023.
+\bibitem{bartoli2004line} A.~Bartoli, P.~Sturm. The 3D line motion matrix and alignment of line reconstructions. \emph{IJCV}, 57(3), 2004.
+\bibitem{liu2021plueckernet} L.~Liu \emph{et al.} PlueckerNet: Learn to register 3D line reconstructions. \emph{CVPR}, 2021.
+\bibitem{lusk2023graffmatch} P.~C.~Lusk \emph{et al.} GraffMatch: Global matching of 3D lines and planes for wide baseline LiDAR registration. \emph{IEEE RA-L}, 8(2), 2023.
+\bibitem{shin2025registration} J.~Shin \emph{et al.} Registration beyond points: General affine subspace alignment via geodesic distance on Grassmann manifold. \emph{ICCV}, 2025.
+\bibitem{mayer2018synthetic} N.~Mayer \emph{et al.} What makes good synthetic training data for learning disparity and optical flow estimation? \emph{IJCV}, 126, 2018.
+\bibitem{yang2020teaser} H.~Yang \emph{et al.} TEASER: Fast and certifiable point cloud registration. \emph{IEEE T-RO}, 37(2), 2020.
+\bibitem{forsgren2024groupk} B.~Forsgren \emph{et al.} Group-$k$ consistent measurement set maximization for robust multi-robot map merging. \emph{IJRR}, 2024.
+\end{thebibliography}}
+\end{document}

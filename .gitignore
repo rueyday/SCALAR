@@ -4,6 +4,7 @@ __pycache__/
 test_data/
 test_results/
 results/
+evaluation/
 *finetune/
 .claude/
 
@@ -37,3 +38,16 @@ trajectory_comparison.png
 
 *.ipynb
 CLAUDE.md
+
+# ScanNet++ download token — never commit
+scannetpp_secrets/
+*download_scannetpp.yml
+
+
+# local run / build artifacts
+wandb/
+build/
+*.so
+*.o
+*.pkl
+*.zip

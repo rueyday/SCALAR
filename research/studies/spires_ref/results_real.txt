@@ -1,0 +1,8 @@
+shipped                n 84 strict 8 rot<5 18 rot<10 19 flips 39
+pr6k32_len             n 84 strict 3 rot<5 12 rot<10 14 flips 44 | strict vs shipped +2/-7 p 0.180 | rot<5 vs shipped +5/-11 p 0.210
+pr6k32m_len            n 84 strict 5 rot<5 19 rot<10 19 flips 41 | strict vs shipped +3/-6 p 0.508 | rot<5 vs shipped +8/-7 p 1.000
+shipped                n 84 strict 8 rot<5 18 rot<10 19 flips 39
+pr6k32m_len_b1200      n 84 strict 4 rot<5 18 rot<10 18 flips 41 | strict vs shipped +2/-6 p 0.289 | rot<5 vs shipped +8/-8 p 1.000
+pr6k32m_len_b2000      n 84 strict 2 rot<5 20 rot<10 22 flips 36 | strict vs shipped +1/-7 p 0.070 | rot<5 vs shipped +10/-8 p 0.815
+v1m_len_b1200          n 84 strict 4 rot<5 20 rot<10 22 flips 40 | strict vs shipped +1/-5 p 0.219 | rot<5 vs shipped +10/-8 p 0.815
+v1m_len_b2000          n 84 strict 9 rot<5 19 rot<10 20 flips 41 | strict vs shipped +5/-4 p 1.000 | rot<5 vs shipped +6/-5 p 1.000

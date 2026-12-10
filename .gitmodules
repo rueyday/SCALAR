@@ -8,4 +8,7 @@
 
 [submodule "PlueckerNet"]
 	path = third_party/PlueckerNet
-	url = https://github.com/Liumouliu/PlueckerNet.git
+	url = https://github.com/rueyday/PlueckerNet.git
+[submodule "third_party/TEASER-plusplus"]
+	path = third_party/TEASER-plusplus
+	url = https://github.com/MIT-SPARK/TEASER-plusplus.git

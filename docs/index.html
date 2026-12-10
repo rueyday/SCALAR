@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SCALAR — Cross-Modal Line-Map Registration</title>
+  <title>Scale-Aware Cross-Modal Registration</title>
   <style>
     :root {
       --accent: #6366f1;
@@ -220,12 +220,12 @@
       <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor"><circle cx="5" cy="5" r="5"/></svg>
       Robotics · University of Michigan
     </div>
-    <h1>SCALAR</h1>
+    <h1>Scale-Aware Cross-Modal Registration</h1>
     <p class="hero-sub">Scale-Consistent Alignment of Lines Across Representations — Sim(3) registration of 3D line maps across sensor modalities (mono&nbsp;SLAM&nbsp;↔&nbsp;RGB-D&nbsp;↔&nbsp;LiDAR), powered by the <strong>ScalePluckerNet</strong> matcher</p>
     <p class="author-line"><a href="mailto:rueyday@umich.edu">Ruey Day</a></p>
     <p class="affil-line">Department of Robotics &middot; University of Michigan, Ann Arbor &middot; 2026</p>
     <div class="badges">
-      <a class="badge badge-primary" href="https://github.com/rueyday/scale-aware-cross-modal-registration">  <!-- PLACEHOLDER: SCALAR repo URL — update if the public repo name differs -->
+      <a class="badge badge-primary" href="https://github.com/rueyday/scale-aware-cross-modal-registration">  <!-- PLACEHOLDER: repo URL — update if the public repo name differs -->
         <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2C6.48 2 2 6.48 2 12c0 4.42 2.87 8.17 6.84 9.49.5.09.68-.22.68-.48 0-.24-.01-.87-.01-1.71-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1.01.07 1.54 1.03 1.54 1.03.89 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.95 0-1.09.39-1.99 1.03-2.69-.1-.26-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.02A9.56 9.56 0 0112 6.8c.85.004 1.71.11 2.51.33 1.91-1.29 2.75-1.02 2.75-1.02.55 1.38.2 2.39.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.94.36.31.68.92.68 1.86 0 1.34-.01 2.43-.01 2.76 0 .27.18.58.69.48A10.01 10.01 0 0022 12c0-5.52-4.48-10-10-10z"/></svg>
         Code
       </a>
@@ -263,7 +263,7 @@
     <div class="abstract-card reveal">
       Maps built by different sensors — monocular cameras, RGB-D, LiDAR — describe the same environment
       in incompatible ways, and monocular maps additionally lack absolute scale. All three modalities,
-      however, observe the same underlying <strong>3D line structure</strong>. SCALAR registers 3D line
+      however, observe the same underlying <strong>3D line structure</strong>. Our method registers 3D line
       maps across modalities by estimating the full <strong>Sim(3)</strong> transformation
       (scale&nbsp;+&nbsp;rotation&nbsp;+&nbsp;translation) from line geometry alone, with two components:
       <strong>ScalePluckerNet</strong>, a scale-invariant line matcher trained on fully synthetic,
@@ -518,7 +518,7 @@ which is arm-amplified and scale-blind.</div>
 <section id="modality">
   <div class="container">
     <h2>Modalities</h2>
-    <p>SCALAR&rsquo;s claim is about <strong>cross-modality</strong> registration. Lines are the representation we chose, not the contribution &mdash; so the choice of <em>which</em> modalities has to be justified on grounds that do not presuppose our own estimator. This section is that justification: an analysis, plus one harness (<span class="eq">tools/modality_study.py</span>).</p>
+    <p>Our claim is about <strong>cross-modality</strong> registration. Lines are the representation we chose, not the contribution &mdash; so the choice of <em>which</em> modalities has to be justified on grounds that do not presuppose our own estimator. This section is that justification: an analysis, plus one harness (<span class="eq">tools/modality_study.py</span>).</p>
 
     <h3>The two axes</h3>
     <p>First, the sensor that produces the 3D line map. Only one of them is non-metric, and that is exactly where the Sim(3) problem lives.</p>
@@ -720,7 +720,7 @@ STAGE 3 — SHARED back-end.  Identical code and parameters, all three.
 <section id="colab">
   <div class="container">
     <h2>Try It &mdash; Colab Demo</h2>
-    <p>A self-contained Jupyter notebook (<span class="eq">docs/scalar_demo.ipynb</span>) runs the full pipeline on a bundled real 7-Scenes map pair: load two line maps, run ScalePluckerNet, solve the Sim(3), and explore the before/after alignment in interactive 3D &mdash; no dataset download, CPU-only friendly.</p>
+    <p>A self-contained Jupyter notebook (<span class="eq">docs/registration_demo.ipynb</span>) runs the full pipeline on a bundled real 7-Scenes map pair: load two line maps, run ScalePluckerNet, solve the Sim(3), and explore the before/after alignment in interactive 3D &mdash; no dataset download, CPU-only friendly.</p>
 
     <!-- PLACEHOLDER: after publishing the notebook to Google Colab (File >
          Save a copy in Drive > Share > Anyone with the link, or upload the
@@ -728,14 +728,14 @@ STAGE 3 — SHARED back-end.  Identical code and parameters, all three.
          paste the public link into BOTH the badge href below and the iframe
          src. Until then the badge points at the notebook file in the repo. -->
     <p style="margin:1.2rem 0;">
-      <a class="badge badge-primary" href="scalar_demo.ipynb" id="colab-badge">
+      <a class="badge badge-primary" href="registration_demo.ipynb" id="colab-badge">
         &#9654;&nbsp; Open in Google Colab (link pending &mdash; see placeholder comment)
       </a>
-      <a class="badge badge-outline" href="scalar_demo.ipynb" download>Download notebook</a>
+      <a class="badge badge-outline" href="registration_demo.ipynb" download>Download notebook</a>
     </p>
 
     <!-- PLACEHOLDER: embedded notebook preview. Once public, replace with:
-         <iframe src="https://nbviewer.org/github/rueyday/scale-aware-cross-modal-registration/blob/main/docs/scalar_demo.ipynb"
+         <iframe src="https://nbviewer.org/github/rueyday/scale-aware-cross-modal-registration/blob/main/docs/registration_demo.ipynb"
                  style="width:100%;height:70vh;border:1px solid var(--border);border-radius:10px;background:#fff"></iframe> -->
     <p class="note">Notebook preview will be embedded here once the repository / Colab link is public.</p>
 
@@ -821,8 +821,8 @@ function render(tab){
       {type:'scatter3d',mode:'lines',x,y,z,line:{color:'#4ade80',width:1.5},name:'GT correspondences',hoverinfo:'skip',showlegend:true}];
     title='Ground-truth correspondences (subsampled)';
   }else{
-    traces=[segTrEP(p.r,'#f97316',2,0.8,p.names[1]),segTrEP(sim3EP(p.q,p.s,p.R,p.t),'#4ade80',2,0.9,p.names[0]+' — aligned by SCALAR')];
-    title='After SCALAR Sim(3) — '+p.err.rot+'\u00b0 rot, '+p.err.s_pct+'% scale, '+p.err.t_m+' m translation error';
+    traces=[segTrEP(p.r,'#f97316',2,0.8,p.names[1]),segTrEP(sim3EP(p.q,p.s,p.R,p.t),'#4ade80',2,0.9,p.names[0]+' — aligned by our method')];
+    title='After our Sim(3) registration — '+p.err.rot+'\u00b0 rot, '+p.err.s_pct+'% scale, '+p.err.t_m+' m translation error';
   }
   Plotly.react(document.getElementById('synth-plot'),traces,Object.assign({},BASE_LAYOUT,{title:{text:title,font:{color:'#cbd5e1',size:12}}}),{responsive:true,displayModeBar:false});
 }
