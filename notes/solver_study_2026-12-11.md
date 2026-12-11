@@ -39,7 +39,21 @@ Shin et al., ICCV 2025 ("Registration beyond Points") use the same [b; 1] / sqrt
 direction only; offsets enter only a least-squares translation step; rigid only.
 Status: preferred by Ruey (median, per-cell threshold); NOT yet in the solver.
 
-## 6. Refit under the normalised scoring (running)
-`research/studies/refit_ablation.py`: none / shipped latent refit (raw, normalised frame) / closed-form L2 / Gauss-Newton on L2
-residuals / Gauss-Newton directly on the G(2,4) projection distance (normalised, raw). Results pending
-(`evaluation/refit_ablation/summary.txt`).
+## 6. Refit under the normalised scoring
+`research/studies/refit_ablation.py` (results `evaluation/refit_ablation/summary.txt`): same winner and fixed inlier set
+(median-normalised scoring, per-cell threshold), only the refit differs. Strict / rot<5, wins/losses vs the shipped refit;
+median scale error on the pairs every arm solves.
+
+| refit | ScanNet++ (432) | space (245) | Spires (75) | ALL strict / rot<5 | vs shipped | e_s ScanNet++ | ms |
+|---|---|---|---|---|---|---|---|
+| none | 355 | 181 | 63 | 599 / 670 | +16/-80 | 2.58% | 0.05 |
+| shipped latent, raw frame | 386 | 211 | 66 | 663 / 710 | -- | 2.45% | 0.5 |
+| latent, normalised frame | 391 | 213 | 68 | 672 / 713 | +19/-10 (p .14) | 1.83% | 0.3 |
+| **closed-form L2** (Kabsch on directions, (t,s) LS on moments, normalised) | 403 | 223 | 68 | **694 / 706** | +44/-13 (p < 1e-3) | 0.86% | 0.2 |
+| Gauss-Newton on L2 (dir + normalised foot) | 406 | 221 | 71 | **698 / 710** | +49/-14 (p < 1e-3) | 0.90% | 0.8 |
+| Gauss-Newton on G(2,4), normalised | 402 | 216 | 71 | 689 / 706 | +40/-14 (p .001) | 0.82% | 1.3-1.8 |
+| Gauss-Newton on G(2,4), raw frame | 348 | 215 | 35 | 598 / 678 | +25/-90 | 3.21% | 2 |
+
+Rotation (rot<5) is the same for every refit; the gain is SCALE precision (strict fails were scale > 10%). The normalised frame
+is what matters (raw-frame Gauss-Newton collapses on Spires). The closed-form L2 refit is the cheapest and within noise of the
+best. Status: tentative, not in the solver.
