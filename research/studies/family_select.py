@@ -24,8 +24,8 @@ from concurrent.futures import ProcessPoolExecutor
 
 R0 = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path[:0] = [f"{R0}/third_party/ScalePluckerNet", f"{R0}/baselines", f"{R0}/data_prep/common"]
-from lib.sim3_solver import (_dir_foot, _basis, _procrustes, _solve_ts, _observable, _best_hypothesis, _refit,  # noqa
-                             _alternation_step_batch, _overlap)
+from solver_legacy import (_dir_foot, _basis, _procrustes, _solve_ts, _best_hypothesis, _refit, _overlap)
+from solver_legacy import _observable, _alternation_step_batch
 OUT = f"{R0}/evaluation/family_select"
 CKPT = f"{R0}/third_party/ScalePluckerNet/output/synthetic_fsp11/v124_fsp11_ft_f8/best_val_checkpoint.pth@~/spn-f8/lib/model.py"
 CFG = dict(nsamp=3000, proj_thresh=1.984, skew_min=0.3, refit_iters=3, sx_max=1e3)

@@ -1333,3 +1333,41 @@ flat, so this is a claim about the CRITERION, not a general superiority claim.)
 - PN's 31.5 top-200 relies on rotations < ~82 deg and 100% sign-matched GT (released code/data apply no sign rule). With 50% random sign
   flips, a sign canon, centring and rotations to ~180 deg (x2), retrained PN reaches 24.8 @1x and falls to 23.6 @0.03x; ours (v124 fine-tuned
   on Semantic3D) is 27.1 at every scale, exact by construction, no sign rule. Ours from scratch peaks at epoch ~10 vs PN ~100 (same batch/epoch).
+
+## Related work: prior Sim(3) LINE registration (search 2026-12-12)
+Sim(3) line solvers exist but all take GIVEN (often hand-matched) correspondences: Bartoli & Sturm 2001/2004 (line motion
+matrix; similarity alignment of line reconstructions); Morgan, Habib et al. PE&RS 2005 (photogrammetric model -> LiDAR,
+3D lines, 7-parameter similarity, conjugate lines picked manually -- closest in spirit, cross-modal); He & Habib 2016
+(closed-form coarse registration with linear features, manual matching); 2-line minimal similarity solver (arXiv
+1608.00247). Automatic line registration exists only with scale fixed (Poreba & Goulette 2015; Al-Durgham & Habib 2014)
+or SE(3) (PlueckerNet, GraffMatch). Claim: first CORRESPONDENCE-FREE Sim(3) line-map registration; the RANSAC baseline =
+the automated Habib/Bartoli pipeline. (Habib papers: abstracts only -- check full texts.)
+
+## Point baselines do not transfer (Spires evidence, 2026-12-12; Ruey: "we can just argue that point method doesn't transfer")
+Spires 79 pairs, query = mono SLAM cloud (ORB / DROID dense / DPV-SLAM++) vs TLS: TEASER++ (FPFH, scale) 0 strict on ORB and
+DROID; Sim(3)-TurboReg (same FPFH corr) 0; ColabSfM (learned RoITr, Sim(3), CVPR 2025) 10-pair pilot 0, 0% correct matches.
+Not overlap: 84-100% of query points within 2 voxels of the TLS under GT. Not density: DROID 10-100x denser. Not the solver:
+FPFH correct-correspondence share median 0-1.3% (0-5 correct per pair; evaluation/dense_maps/corr_diag/). Setup checked:
+ColabSfM TLS -> transformed TLS 0.2-0.5 deg; TEASER/TurboReg pass synthetic Sim(3). Phrase: point features do not match
+ACROSS modalities (they work within one); lines are what both modalities see alike. Still open (deferred by Ruey):
+ColabSfM on all 79, a ScanNet++ check, BUFFER-X.
+
+## Outdoor generalisation limits (2026-12-13/14) -- limitations / discussion material
+- Spires fine-tunes memorise PLACES: training on 2-4 Spires sites lifts those sites to 30-60% strict while held-out sites stay at
+  the zero-shot floor (LOSO, 5-10 / 79 strict). Grafts put the gain in the attention; halving the query destroys it (layout
+  recognition, not local discriminative structure). Phrase: real outdoor data teaches places, not outdoor matching.
+- KITTI-360 (mono 15 s segments vs fused laser map, 407 pairs): rotation recovered (v162 strict 53, rot<5 109) but translation
+  coarse (strict + e_t < 2 m: 5); the GT-label rule cannot label drifting mono maps (GT median 3). Use only as a qualitative
+  outdoor example, and report e_t next to strict whenever rotation/scale success is quoted outdoors.
+- Encoder magnitude bins (pairwise foot-distance ratios per shell): stable under cropping but no cross-modal gain (v180 ties
+  v162) -> the remaining gap is modality (which lines each sensor sees), not missing positional detail in the encoder.
+
+## Solver ablation at 10% GT correspondences (Ruey 2026-12-17: "start a paper with an ablation with 10% gt correspondence"; "even if we go with global config it'll be good enough")
+Protocol: GT oracle = every GT correspondence of a settled-set pair + random wrong ones to 10% inliers (`research/studies/scoring_ablation.py::corr`, INLIER 0.10), 1392 pairs (ScanNet++ 1072 / Spires 75 / space 245), 11 seeds, median-rotation seed per pair, strict = rot < 5 deg and scale < 10%, paired sign tests. Numbers: `evaluation/solver_sweep10/{summary_oracle,confirm/summary_oracle}.txt` (one parameter at a time around base = per-cell thr, nsamp 3000, rank_min 1e-3, refit 1).
+- Global config (topk 600 / nsamp 3000 / thr 1.965, all cells) = within noise of the per-cell best everywhere: ALL strict 1297 vs per-cell 1289 (p .057); best single arm nsamp 2000 + 1.96 1298. Real cells agree (v156 587 vs 571 old presets p .048, v150 609 vs 608) at ~2.5x less time -> one config is the paper story, no per-cell tuning.
+- Threshold: ALL strict 1.95 1288, 1.96 1299, 1.965 1297, 1.97 1288, 1.98 1277, 1.99 1202, 1.995 1120, 1.998 934 -- broad optimum, falls steadily above 1.98.
+- nsamp: 250 1033, 500 1215, 1000 1280, 2000-16000 1288-1291 (saturates at 2000; Spires loses first below).
+- rank_min: flat 0..1e-2 (1286-1289), 3e-2 1257 (p < .001); time falls with the share of samples kept.
+- refit: 0 1285, 1 = 2 = 3 (1289-1290).
+- Earlier design ablations on the same protocol to reuse (re-run with the final solver before quoting): sign + twin vs old 2 hypotheses (+177/-93 p 4e-7, 15% oracle), C2 family choice = 4 candidates at half the cost, reference-frame scoring + L2/exact refit (15%: 405 -> 429 strict), 2-line s > 0 essential (removing it 1297 -> 1279, p <= .001), certificate sigma_min AUC .960 vs inlier count .936 (real .927 vs .794).
+- Every scale estimate in the solver passes the same single check, s > 0 (2026-12-17) -- one sentence in the method.

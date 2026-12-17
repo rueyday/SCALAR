@@ -50,7 +50,8 @@ def corr(f, cap):
 
 def hypotheses(p_q, p_r, prob, topk, seed):
     """solve_sim3's candidates and C2 hypotheses, verbatim (lib.sim3_solver)."""
-    from lib.sim3_solver import _dir_foot, _procrustes, _solve_ts, _observable, _pair_cost
+    from solver_legacy import _dir_foot, _procrustes, _solve_ts, _pair_cost
+    from solver_legacy import _observable
     k = min(topk, prob.size)
     flat = np.sort(np.argpartition(prob.ravel(), -k)[-k:]); ir, iq = np.divmod(flat, prob.shape[1])
     Lq, Lr = p_q[iq].astype(float), p_r[ir].astype(float)
@@ -75,7 +76,7 @@ def hypotheses(p_q, p_r, prob, topk, seed):
 
 def residuals(C, R, t, s, ext):
     """(H, K) float32: overlap, angle (deg, sign-free), sign-aligned L2 dir residual, foot distance / extent."""
-    from lib.sim3_solver import _transform, _basis
+    from solver_legacy import _transform, _basis
     dq, fq, dr, fr = C
     v, p = _transform(dq, fq, R, t, s)                                         # (H, K, 3)
     Yr = _basis(dr, fr)
@@ -106,7 +107,7 @@ def one(job):
     if os.path.exists(fo):
         r = json.load(open(fo))
         if not r["arms"] or all(x in r["arms"] for x in ARMS): return r   # recompute pairs from an older, narrower grid
-    from lib.sim3_solver import _refit, _basis
+    from solver_legacy import _refit, _basis
     pid, ngt, d = corr(f, cap)
     res = dict(cell=os.path.basename(os.path.dirname(f)), group=cell, pid=pid, gt=ngt, arms={})
     if d is not None:
@@ -127,7 +128,7 @@ def one(job):
                 Rb, tb, sb = R[b], t[b], float(s[b])
                 inl = masks(a, *residuals(C, Rb[None], tb[None], np.array([sb]), d["ext"]))[0]
                 # refit = shipped _refit with this arm's inlier set (3 alternating G(2,4) steps)
-                from lib.sim3_solver import _alternation_step
+                from solver_legacy import _alternation_step
                 for _ in range(3):
                     st = _alternation_step(dq[inl], fq[inl], dr[inl], fr[inl], Rb, tb, sb, 1e3) if inl.sum() >= 2 else None
                     if st is None: break

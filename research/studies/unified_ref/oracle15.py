@@ -38,7 +38,7 @@ def one(t):
         for k, c in CFGS.items():
             E = []
             for sd in range(11):
-                Re, _, se = solve_sim3(Pq[kq][uq], Pr[kr][ur], P, topk=len(C), seed=sd, skew_min=0.3, **c)
+                Re, _, se = solve_sim3(Pq[kq][uq], Pr[kr][ur], P, topk=len(C), seed=sd, **c)
                 E.append([float(G.rot_err(np.asarray(Re), Rg)), abs(float(se) / sg - 1) * 100])
             E = np.array(E); res['arms'][k] = E[np.argsort(E[:, 0], kind='stable')[len(E) // 2]].tolist()
     return res

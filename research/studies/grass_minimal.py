@@ -27,8 +27,8 @@ SPN = f"{R}/third_party/ScalePluckerNet"
 sys.path.insert(0, SPN)
 sys.path.insert(0, f"{R}/data_prep/common")
 from line_prep import segments_to_plucker  # noqa: E402
-from lib.sim3_solver import (_dir_foot, _basis, _procrustes, _solve_ts, _observable, _best_hypothesis,  # noqa: E402
-                             _refit)
+from solver_legacy import (_dir_foot, _basis, _procrustes, _solve_ts, _best_hypothesis, _refit)
+from solver_legacy import _observable
 from registration import solve_sim3 as solve_cpp  # noqa: E402
 
 CELLS = {"ScanNet++": ("evaluation/pairs_gt/scannetpp_render_q3200", None, 3200),

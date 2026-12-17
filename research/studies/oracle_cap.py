@@ -35,8 +35,11 @@ from space_common import gt_corr  # noqa: E402
 from line_prep import merge_lines, segments_to_plucker  # noqa: E402
 from registration import solve_sim3  # noqa: E402
 
-CFGS = {"shipped": dict(proj_thresh=1.984, skew_min=0.3, nsamp=3000),
-        "outdoor-tuned": dict(proj_thresh=1.995, skew_min=0.0, nsamp=10000)}
+# 2026-12-16 cleanup: skew_min was removed from the solver (rank check since 2026-12-11); "shipped" = today's registration
+# default, "outdoor-tuned" keeps its threshold / budget with the sample gate off (rank_min 0).  Results cached before this
+# date were made with the old solver and settings: clear the cache before comparing.
+CFGS = {"shipped": dict(proj_thresh=1.97, nsamp=3000),
+        "outdoor-tuned": dict(proj_thresh=1.995, rank_min=0.0, nsamp=10000)}
 CELL_DIRS = {"ScanNet++": "scannetpp", "spires_submap": "spires", "spires_full": "spires", "cad": "space", "flash_same": "space",
              "flash_cross": "space"}
 

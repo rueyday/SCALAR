@@ -12,7 +12,8 @@ import numpy as np
 R0 = "/home/rueyday/scale-aware-cross-modal-registration"
 sys.path.insert(0, f"{R0}/third_party/ScalePluckerNet"); sys.path.insert(0, f"{R0}/data_prep/common")
 from line_prep import segments_to_plucker
-from lib.sim3_solver import _dir_foot, _procrustes, _solve_ts, _alternation_step_batch, _overlap, _basis
+from solver_legacy import _dir_foot, _procrustes, _solve_ts, _overlap, _basis
+from solver_legacy import _alternation_step_batch
 from scipy.spatial.transform import Rotation as Rot
 
 def rot_err(Ra, Rb):

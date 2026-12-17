@@ -29,7 +29,7 @@ ARMS = ("none", "lat_raw", "lat_norm", "l2_cf", "l2_gn", "gn_g24", "gn_g24_raw")
 
 def rodrigues(w):
     th = np.linalg.norm(w, axis=-1)[..., None, None]
-    from lib.sim3_solver import _skew
+    from solver_legacy import _skew
     K = _skew(w / np.where(th[..., 0] > 1e-12, th[..., 0], 1.0))
     return np.eye(3) + np.sin(th) * K + (1 - np.cos(th)) * (K @ K)
 
@@ -47,7 +47,7 @@ def perp_foot(p, d):
 
 
 def basis(d, f):
-    from lib.sim3_solver import _basis
+    from solver_legacy import _basis
     return _basis(d, f)
 
 
@@ -76,7 +76,8 @@ def lm(res, R, t, s, iters=10):
 
 
 def refit(arm, dq, fq, dr, fr, c, L, R, t, s):
-    from lib.sim3_solver import _alternation_step, _transform, _procrustes, _solve_ts
+    from solver_legacy import _transform, _procrustes, _solve_ts
+    from solver_legacy import _alternation_step
     qr = perp_foot(fr - c, dr) / L                            # reference feet in the normalised frame
     if arm == "none": return R, t, s
     if arm == "lat_raw":
@@ -122,7 +123,7 @@ def one(job):
     pid = os.path.basename(fpath)[:-4]; fo = f"{OUT}/pairs/{cell}__{pid}.json"
     if os.path.exists(fo): return json.load(open(fo))
     import scoring_ablation as S, scoring_g24norm2 as N
-    from lib.sim3_solver import _transform
+    from solver_legacy import _transform
     pid, ngt, d = S.corr(fpath, cap)
     res = dict(cell=os.path.basename(os.path.dirname(fpath)), group=cell, pid=pid, gt=ngt, arms={}, ms={a: 0.0 for a in ARMS})
     if d is not None:

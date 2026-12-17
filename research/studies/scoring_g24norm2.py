@@ -19,7 +19,7 @@ ARMS = [f"n_{l}_t{t}" for l in LEN for t in THR]
 
 def ref_lengths(fpath, cap):
     import grass_minimal as G
-    from lib.sim3_solver import _dir_foot
+    from solver_legacy import _dir_foot
     pid = os.path.basename(fpath)[:-4]; g = np.load(fpath)
     L = np.hstack([g['r1'], g['r2']]).astype(float)
     Pr = G.segments_to_plucker(L[:, :3], L[:, 3:6])[G.cap_idx(len(L), f'{pid}|r', cap)]
@@ -29,7 +29,7 @@ def ref_lengths(fpath, cap):
 
 
 def overlaps(C, R, t, s, c, Ls):
-    from lib.sim3_solver import _transform, _basis
+    from solver_legacy import _transform, _basis
     dq, fq, dr, fr = C
     v, p = _transform(dq, fq, R, t, s)
     pc = (p - c) - v * ((p - c) * v).sum(-1, keepdims=True)
@@ -42,7 +42,7 @@ def one(job):
     pid = os.path.basename(fpath)[:-4]; fo = f"{OUT}/pairs/{cell}__{pid}.json"
     if os.path.exists(fo): return json.load(open(fo))
     import scoring_ablation as S
-    from lib.sim3_solver import _alternation_step
+    from solver_legacy import _alternation_step
     pid, ngt, d = S.corr(fpath, cap)
     res = dict(cell=os.path.basename(os.path.dirname(fpath)), group=cell, pid=pid, gt=ngt, arms={})
     if d is not None:

@@ -30,7 +30,7 @@ def rot_err(Ra, Rb):
 
 def svals(dq, mq, T):
     """singular values (n, 4) of [-[dq_a]x mq_a; -[dq_b]x mq_b] for samples T (n, 2)."""
-    from lib.sim3_solver import _skew
+    from solver_legacy import _skew
     D, M = dq[T], mq[T]                                                  # (n, 2, 3)
     A = np.concatenate([-_skew(D), M[..., None]], -1).reshape(len(T), 6, 4)
     return np.linalg.svd(A, compute_uv=False)
@@ -46,7 +46,7 @@ def one(job):
     pid = os.path.basename(f)[:-4]; fo = f"{OUT}/pairs/{cell}__{pid}.json"
     if os.path.exists(fo): return json.load(open(fo))
     import scoring_ablation as S
-    from lib.sim3_solver import _dir_foot
+    from solver_legacy import _dir_foot
     from lib import _sim3_solver_cpp as CPP
     _, cap, thr = CELLS[cell]
     pid, ngt, d = S.corr(f, cap)

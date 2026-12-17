@@ -21,7 +21,7 @@ ARMS = [f"pct_{k}_p{p}" for k in KINDS for p in PCT]
 
 def resid(C, R, t, s, c, Lmax):
     """(2, H, K) residual 4 - 2 overlap: raw and normalised (kappa 1)."""
-    from lib.sim3_solver import _transform, _basis
+    from solver_legacy import _transform, _basis
     dq, fq, dr, fr = C
     v, p = _transform(dq, fq, R, t, s)
     raw = 4 - 2 * ((np.swapaxes(_basis(v, p), -1, -2) @ _basis(dr, fr)) ** 2).sum((-2, -1))
@@ -36,7 +36,7 @@ def one(job):
     pid = os.path.basename(fpath)[:-4]; fo = f"{OUT}/pairs/{cell}__{pid}.json"
     if os.path.exists(fo): return json.load(open(fo))
     import scoring_ablation as S
-    from lib.sim3_solver import _alternation_step
+    from solver_legacy import _alternation_step
     pid, ngt, d = S.corr(fpath, cap)
     res = dict(cell=os.path.basename(os.path.dirname(fpath)), group=cell, pid=pid, gt=ngt, arms={})
     if d is not None:

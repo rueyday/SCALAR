@@ -12,7 +12,7 @@ Cells (only usable pairs):
   space_cad / flash_same / flash_cross   test_data/space/pairs_best/
 Protocol: matcher forward once per (model, pair) -> top-1000 scored correspondences ->
 solve_sim3 with the PER-CELL presets of registration.CELL_PRESET since 2026-11-17 (SOLVER_PRESET=default = the shipped defaults
-topk 300 / nsamp 3000 / proj_thresh 1.984 / skew 0.3 / refit 3 / sx_max 1e3, as every earlier result; the C++ port, SOLVER=numpy for the reference), --seeds seeds, per pair the pose of the median-rotation seed (the
+topk 300 / nsamp 3000 / proj_thresh 1.97 / skew 0.3 / refit 1 since 2026-12-11 (before: 1.984 / refit 3 / sx_max 1e3, scored with feet from the origin); the C++ port, SOLVER=numpy for the reference), --seeds seeds, per pair the pose of the median-rotation seed (the
 table protocol).  Metrics: med e_R, rot<5, rot<10, strict (rot<5 & scale err<10%).
 
 LINE-CLOUD PROTOCOL, env PROTOCOL:
