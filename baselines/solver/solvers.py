@@ -232,6 +232,54 @@ def teaser_fpfh_points(Pq, Pr, vox_frac=0.02, max_clique_s=30.0):
     return (float(sol.scale), np.asarray(sol.rotation), np.asarray(sol.translation).reshape(3), int(len(src)))
 
 
+def fpfh_corr(Pq, Pr, vox_frac=0.02):
+    """The FPFH correspondences of teaser_fpfh_points (same recipe, factored out 2026-12-12 for the other point solvers;
+    teaser_fpfh_points itself is unchanged): -> (src, dst, v_ref) or None."""
+    import open3d as o3d
+    from scipy.spatial import cKDTree
+    out = []
+    for P in (np.asarray(Pq, float), np.asarray(Pr, float)):
+        e = _extent(P)
+        if e <= 0 or len(P) < 3:
+            return None
+        v = vox_frac * e
+        pc = o3d.geometry.PointCloud(o3d.utility.Vector3dVector(P)).voxel_down_sample(v)
+        pc.estimate_normals(o3d.geometry.KDTreeSearchParamHybrid(radius=2 * v, max_nn=30))
+        f = o3d.pipelines.registration.compute_fpfh_feature(pc, o3d.geometry.KDTreeSearchParamHybrid(radius=5 * v, max_nn=100))
+        out.append((np.asarray(pc.points), np.asarray(f.data).T, v))
+    (Aq, Fq, _), (Ar, Fr, vr) = out
+    if len(Aq) < 3 or len(Ar) < 3:
+        return None
+    _, j = cKDTree(Fr).query(Fq, k=1); _, i = cKDTree(Fq).query(Fr, k=1)
+    q = np.arange(len(Fq)); keep = i[j] == q
+    return Aq[q[keep]], Ar[j[keep]], vr
+
+
+TURBOREG = '/home/rueyday/baselines_ext/Sim3-TurboReg/bindings'
+
+
+def turboreg_fpfh_points(Pq, Pr, vox_frac=0.02, max_points=7000):
+    """Sim(3)-TurboReg (Zhou, Yan et al., arXiv 2611.14135; official code 7cfa88d, `turboreg_gpu.register_sim3`, CPU) on the
+    SAME FPFH correspondences as TEASER++ (fpfh_corr), README defaults (epsilon_scale 0.1) except inlier_threshold = v_ref,
+    the noise bound TEASER++ gets.  Returns (s, R, t, n_corr) with dst ~= s R src + t, or None (it raises when no valid
+    hypothesis exists)."""
+    import sys as _s
+    if TURBOREG not in _s.path:
+        _s.path.insert(0, TURBOREG)
+    import torch, turboreg_gpu as tr
+    c = fpfh_corr(Pq, Pr, vox_frac)
+    if c is None or len(c[0]) < 3:
+        return None
+    src, dst, v = c
+    o = tr.Sim3Options(); o.epsilon_scale = 0.1; o.inlier_threshold = float(v); o.max_points = max_points
+    try:
+        r = tr.register_sim3(torch.as_tensor(src, dtype=torch.float32), torch.as_tensor(dst, dtype=torch.float32), o)
+    except Exception:
+        return None
+    T = np.asarray(r.transformation.cpu() if hasattr(r.transformation, 'cpu') else r.transformation, float)
+    s = float(r.scale); return s, T[:3, :3] / s, T[:3, 3], int(len(src))
+
+
 def kiss_matcher_points(Pq, Pr, vox_frac=0.02):
     """KISS-Matcher (Lim et al., ICRA 2025; official `kiss-matcher` 1.0.2 wheel, MIT-SPARK) on REAL point clouds [F].
 
@@ -252,6 +300,56 @@ def kiss_matcher_points(Pq, Pr, vox_frac=0.02):
     if not sol.valid:
         return None
     return float(s0), np.asarray(sol.rotation, float), np.asarray(sol.translation, float).reshape(3)
+
+
+def _vote_scale(src, dst, noise, max_corr=1500, seed=0):
+    """TEASER++'s scale step (Yang et al. T-RO 2020, Sec. V-A): every pair of correspondences gives a translation-invariant
+    measurement (TIM) a = src_i - src_j, b = dst_i - dst_j and a scale s_k = |b| / |a| with bound alpha_k = 2 noise / |a|;
+    adaptive voting returns the scale inside the most intervals [s_k - alpha_k, s_k + alpha_k] (the mid-point of that
+    max-consensus set's s_k range).  Pairs are drawn from <= max_corr correspondences (all pairs: ~1.1M TIMs)."""
+    rng = np.random.default_rng(seed)
+    n = len(src)
+    if n > max_corr:
+        k = rng.choice(n, max_corr, replace=False); src, dst = src[k], dst[k]; n = max_corr
+    i, j = np.triu_indices(n, 1)
+    la = np.linalg.norm(src[i] - src[j], axis=1); lb = np.linalg.norm(dst[i] - dst[j], axis=1)
+    ok = la > 2 * noise                                       # too short to say anything about scale
+    if ok.sum() < 3:
+        return None, 0
+    sk, al = lb[ok] / la[ok], 2 * noise / la[ok]
+    ev = np.concatenate([np.stack([sk - al, np.ones_like(sk)], 1), np.stack([sk + al, -np.ones_like(sk)], 1)])
+    ev = ev[np.lexsort((-ev[:, 1], ev[:, 0]))]                # opens before closes at the same value
+    c = np.cumsum(ev[:, 1]); b = int(np.argmax(c))
+    x = ev[b, 0]
+    sel = np.abs(sk - x) <= al
+    return float(np.median(sk[sel])), int(c[b])
+
+
+def kiss_sim3_points(Pq, Pr, vox_frac=0.02):
+    """Sim(3) KISS-Matcher (2026-12-11, Ruey: "combine both making a sim3 kiss matcher"): KISS-Matcher's own Faster-PFH
+    matching (official wheel, `match`) -> TEASER++'s scale estimation by adaptive voting over TIM length ratios
+    (_vote_scale) -> query rescaled -> KISS-Matcher's own k-core pruning + GNC-TLS (`prune_and_solve`, valid once the
+    scale is fixed).  Features need a common voxel, so the query is first pre-scaled by the RMS-extent ratio s0 (as
+    kiss_matcher_points / teaser_fpfh_points); the voted scale then CORRECTS s0.  Returns (s, R, t, n_corr) with
+    dst ~= s R src + t, or None."""
+    import kiss_matcher as km
+    A = np.asarray(Pq, float); B = np.asarray(Pr, float)
+    if len(A) < 3 or len(B) < 3:
+        return None
+    er = _extent(B); s0 = er / _extent(A); v = vox_frac * er
+    m = km.KISSMatcher(km.KISSMatcherConfig(voxel_size=v))
+    sm, tm = m.match((s0 * A).T.astype(np.float64), B.T.astype(np.float64))
+    src = np.asarray(sm, float).reshape(-1, 3); dst = np.asarray(tm, float).reshape(-1, 3)
+    if len(src) < 3:
+        return None
+    s1, _ = _vote_scale(src, dst, v)
+    if s1 is None:
+        return None
+    m2 = km.KISSMatcher(km.KISSMatcherConfig(voxel_size=v))
+    sol = m2.prune_and_solve([x.astype(np.float32).reshape(3, 1) for x in s1 * src], [x.astype(np.float32).reshape(3, 1) for x in dst])
+    if not sol.valid:
+        return None
+    return float(s0 * s1), np.asarray(sol.rotation, float), np.asarray(sol.translation, float).reshape(3), int(len(src))
 
 
 # ── B3c: Sim(3) ICP directly on POINT CLOUDS ───────────────────────────────

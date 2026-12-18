@@ -12,7 +12,10 @@ baselines/
 ├── solver/
 │   ├── solvers.py                the baseline solvers (below)
 │   ├── build_clouds.py           real point clouds for the point baselines (SLAM map points vs the reference sensor)
-│   └── run_baselines.py          driver: forward -> run -> report
+│   ├── run_baselines.py          driver: forward -> run -> report
+│   ├── README.md                 the Sim(3) solver: design, ablation table, how to reproduce it
+│   ├── solver_table.py           reproduces that table (run / time / table)
+│   └── naive/                    naive line RANSAC (C++) for the table's baseline rows
 └── matcher/                      the matcher-side comparisons (the "why not PlueckerNet" argument + GraffMatch)
     ├── pluckernet_sem3d.py       PlueckerNet / ScalePluckerNet inference on PlueckerNet's Semantic3D test pairs
     ├── sim3_invariance_test.py   does correspondence quality survive scale / rotation / translation of one cloud?

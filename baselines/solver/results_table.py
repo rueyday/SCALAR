@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from run_baselines import METHODS, LABEL, key, OUT
 CELLS = ['ScanNet++', 'spires_submap', 'space_cad', 'space_flash_same', 'space_flash_cross']
 N = {'ScanNet++': 1129, 'spires_submap': 84, 'space_cad': 156, 'space_flash_same': 157, 'space_flash_cross': 471}
-ORDER = ['ours_cell', 'ours', 'ransac', 'teaser_fpfh', 'kiss_fpfh', 'line_icp_pca']   # point_icp_pca dropped 2026-12-04 (Ruey)
+ORDER = ['ours_cell', 'ours', 'ransac', 'teaser_fpfh', 'line_icp_pca']   # point_icp_pca dropped 2026-12-04, kiss_fpfh removed 2026-12-11 (SE(3) only) (Ruey)
 TH = 10.0   # "within a reasonable threshold": pairs with rotation error < TH deg; the rest are discarded as failed
 mm = lambda x, f='.2f': '-' if len(x) == 0 else f'{np.median(x):{f}} / {np.mean(x):{f}}'
 L = [f'# Baseline results (generated {time.strftime("%F %T")} by baselines/solver/results_table.py)', '',

@@ -54,7 +54,7 @@ METHODS = {
     "ransac": grid(topk=[200, 300, 1000], iters=[200, 2000], thr=[0.05, 0.1, 0.2, 0.5]),   # PN: 200 / 200 / 0.5
     "teaser_fpfh": grid(vox=[0.02, 0.03, 0.04]),             # their recipe has one knob; online-speed voxels
     "line_icp_pca": grid(trim=[0.6, 0.8]),
-    "kiss_fpfh": grid(vox=[0.02, 0.03, 0.04]),              # KISS-Matcher (2026-12-04, replaces point ICP); vox = fraction of ref extent
+    # "kiss_fpfh": grid(vox=[0.02, 0.03, 0.04]),  # KISS-Matcher REMOVED 2026-12-11 (Ruey: SE(3) only, no Sim(3) formulation); runs kept in runs/kiss_fpfh
     # "point_icp_pca": grid(trim=[0.6, 0.8]),  # DROPPED from the baseline set 2026-12-04 (Ruey); runs kept in runs/point_icp_pca
 }
 NEEDS_CORR, NEEDS_CLOUDS = {"ours", "ours_cell", "ransac"}, {"teaser_fpfh", "point_icp_pca", "kiss_fpfh"}
